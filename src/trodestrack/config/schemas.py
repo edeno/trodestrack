@@ -295,6 +295,10 @@ class LedIdentityConfig(BaseModel):
     mode: Literal["none", "auto"] = "none"
     initial_state: Literal["auto", "original", "swapped"] = "auto"
     transition_penalty: float = Field(default=2.0, ge=0.0)
+    # Cost per second of labels departing from the session's convention (the
+    # tracker's labels, or their reverse for ``initial_state: swapped``). At 0,
+    # one wrong decision can relabel the rest of a session.
+    swap_cost_per_s: float = Field(default=0.3, ge=0.0)
     gyro_weight: float = Field(default=0.0, ge=0.0)
     max_speed_mps: float = Field(default=3.0, gt=0.0)
 
