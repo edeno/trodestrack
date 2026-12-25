@@ -75,8 +75,7 @@ filter:
 outputs:
   output_dir: runs/session_001
 led_identity:
-  mode: auto
-  initial_state: auto
+  mode: none  # keep the tracker's labels; see "auto" below
 ```
 
 Then run either CLI path:
@@ -88,7 +87,7 @@ uv run trodestrack smooth --config session.yaml
 
 Config-driven real-data runs write `session_diagnostics.json` plus IMU calibration reports when available. IMU-fused real-data runs also compute a vision-only safety baseline by default, so they may take about twice as long as a single filter pass. The safety check gates trajectory envelope, speed, and fused-vs-vision position deviation. It requires enough dual-LED frames to estimate the camera midpoint envelope (`outputs.safety_min_dual_led_frames`, default `20`), while single-LED frames still contribute to fused-vs-vision deviation checks. Accelerometer-driven translation is additionally rejected when stationary gravity has too much horizontal component or camera/IMU acceleration axes align poorly under the configured calibration thresholds. For tilted headstages, prefer `2d_cam_6dof_imu_orientation` with `enable_experimental_accel_translation: false` until accelerometer-driven translation has passed the safety check; use `filter.state_mode: vision_only` only as a baseline or fallback. The validated real-data default fuses 6-DOF IMU orientation with camera position, not accelerometer-driven position integration.
 
-See `examples/session_spikegadgets_trodes.yaml` for a template with the common real-data options included. Set `led_identity.initial_state: original` or `swapped` when you know the first valid dual-LED frame's label convention; `auto` cannot infer a global all-session label reversal from continuity alone and will emit a run metadata/diagnostics warning.
+See `examples/session_spikegadgets_trodes.yaml` for a template with the common real-data options included. LED identity correction is off in this template because Trodes tells the LEDs apart by colour, so its labels rarely swap. For trackers that do swap labels, set `led_identity.mode: auto`. It keeps the tracker's labels unless the LED motion contradicts them, repairs most swaps that end within about 20 seconds, and cannot detect a whole-session reversal; for that, set `initial_state: swapped`. Raise `swap_cost_per_s` to trust the tracker more, or lower it to accept longer swaps.
 
 !!! note "Vision-only gating"
     Config-driven `state_mode: vision_only` runs default Mahalanobis gating off so large but valid camera motion is not mistaken for an outlier. Set `filter.use_mahalanobis_gating: true` only when you have tuned process and measurement noise for your camera data.

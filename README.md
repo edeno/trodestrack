@@ -128,8 +128,7 @@ filter:
 outputs:
   output_dir: runs/session_001
 led_identity:
-  mode: auto
-  initial_state: auto
+  mode: none  # keep the tracker's labels; see "auto" below
 ```
 
 Run forward filtering or offline smoothing:
@@ -141,7 +140,7 @@ uv run trodestrack smooth --config session.yaml
 
 The config loader supports prepared text arrays and SpikeGadgets IMU parquet plus Trodes dual-LED parquet. Real-data IMU-fused runs write loader/calibration diagnostics and run a vision-only plausibility check before accepting fused output; this roughly doubles filter runtime when `outputs.run_safety_checks: true`. The safety check gates trajectory envelope, speed, and fused-vs-vision position deviation. It requires enough dual-LED frames to estimate the camera midpoint envelope (`outputs.safety_min_dual_led_frames`, default `20`), while single-LED frames still contribute to fused-vs-vision deviation checks. Accelerometer-driven translation also requires stationary gravity to have a small horizontal component and camera/IMU acceleration axes to correlate above the configured thresholds. For tilted headstages, start with `2d_cam_6dof_imu_orientation` and leave accelerometer-driven translation disabled until the safety check passes. This validated default fuses 6-DOF IMU orientation with camera position; it does not claim accelerometer-driven position integration.
 
-See [`examples/session_spikegadgets_trodes.yaml`](examples/session_spikegadgets_trodes.yaml) for a runnable template with the real-data safety and LED-identity options spelled out. Set `led_identity.initial_state: original` or `swapped` when you know the first valid dual-LED frame's label convention; `auto` cannot infer a global all-session label reversal from continuity alone.
+See [`examples/session_spikegadgets_trodes.yaml`](examples/session_spikegadgets_trodes.yaml) for a runnable template with the real-data safety and LED-identity options spelled out. LED identity correction is off in this template because Trodes tells the LEDs apart by colour, so its labels rarely swap. For trackers that do swap labels, set `led_identity.mode: auto`. It keeps the tracker's labels unless the LED motion contradicts them, repairs most swaps that end within about 20 seconds, and cannot detect a whole-session reversal; for that, set `initial_state: swapped`. Raise `swap_cost_per_s` to trust the tracker more, or lower it to accept longer swaps.
 
 ### Python API Examples
 

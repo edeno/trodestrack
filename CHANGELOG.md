@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **LED identity correction** (`led_identity.mode: auto`) no longer reverses correctly labelled sessions. One wrong decision after a reflection or a short LED loss used to swap front and back for the rest of the session, and clean sessions could be reversed entirely by rounding error. Labels now depart from the tracker's own only when that is worth `led_identity.swap_cost_per_s` (new, default 0.3) for each second it lasts; frames with implausible LED spacing are ignored as evidence; larger turns are allowed across longer gaps; and `gyro_weight` compares against the gyro integrated over the gap rather than one sample at its midpoint. Swaps lasting more than about 20 seconds may now be left alone; lower `swap_cost_per_s` to correct them.
 
+### Changed
+
+- The SpikeGadgets/Trodes example and the README and quickstart templates now use `led_identity.mode: none`, because Trodes' colour-tracked labels rarely swap.
+
 ## [0.3.0] - 2026-05-22
 
 Six-phase post-0.2.0 review pass: critical silent-failure fixes, comprehensive test coverage, scaffolding cleanup, type hardening, CLI UX overhaul, and filter polish. Net delta vs 0.2.0: ~+3000 src LOC, ~+3500 test LOC, test count 887 → 967.
