@@ -849,7 +849,7 @@ def validate_imu_input_shape(
 
     # Length and finiteness checks. The filter pre-integration loop
     # indexes ``U_imu_jax[imu_idx]`` where imu_idx comes from
-    # compute_imu_index_arrays(t_imu, t_cam); a length mismatch would
+    # compute_imu_steps(t_imu, t_cam); a length mismatch would
     # silently clamp via JAX's out-of-bounds clamp, and a NaN/inf
     # sample would propagate through every downstream state from that
     # frame onward. The CLI already enforces these via
@@ -938,7 +938,7 @@ def validate_timestamps(
     Mirrors the CLI's :func:`trodestrack.cli.utils.validate_monotonic_timestamps`
     so the same contract is enforced when callers reach the filter through
     the Python API rather than the CLI. ``np.diff(t)`` is used to derive
-    sample periods inside ``compute_imu_index_arrays`` and the IMU
+    sample periods inside ``compute_imu_steps`` and the IMU
     pre-integration step; non-finite or decreasing entries produce NaN /
     negative dt and silently poison the filter outputs.
 
@@ -952,9 +952,8 @@ def validate_timestamps(
         Caller name for error-message prefixing.
     min_size : int, default 1
         Minimum acceptable array length. Pass ``min_size=2`` for IMU
-        timestamps — the filter computes ``dt_imu_mean = mean(diff(t_imu))``
-        which is NaN for a single-sample array and silently poisons every
-        downstream prediction.
+        timestamps — a single sample is not a recording, and would be held
+        for the whole session.
 
     Raises
     ------
@@ -2680,60 +2679,86 @@ def estimate_led_spacing(
 # =============================================================================
 
 
-def compute_imu_index_arrays(
+class ImuSteps(NamedTuple):
+    """Prediction steps that carry the state from each camera frame to the next.
+
+    Every array has shape ``(n_cam, max_steps_per_frame)``.
+
+    Attributes
+    ----------
+    sample_index : jnp.ndarray
+        IMU sample to apply during the step; -1 marks unused slots.
+    dt : jnp.ndarray
+        Step duration in seconds; 0 in unused slots.
+    is_measurement : jnp.ndarray
+        True where the step ends at the sample itself, False where a nearby
+        sample is held up to the camera frame.
+    """
+
+    sample_index: jnp.ndarray
+    dt: jnp.ndarray
+    is_measurement: jnp.ndarray
+
+
+def compute_imu_steps(
     t_imu: np.ndarray | jnp.ndarray, t_cam: np.ndarray | jnp.ndarray
-) -> jnp.ndarray:
-    """Build padded index arrays for IMU samples between camera frames.
+) -> ImuSteps:
+    """Split the time between camera frames into IMU prediction steps.
 
     Parameters
     ----------
-    t_imu : jnp.ndarray
-        IMU timestamps (N_imu,) in seconds.
-    t_cam : jnp.ndarray
-        Camera timestamps (N_cam,) in seconds.
+    t_imu : np.ndarray
+        Strictly increasing IMU timestamps, shape ``(n_imu,)``, in seconds.
+    t_cam : np.ndarray
+        Strictly increasing camera timestamps, shape ``(n_cam,)``, in seconds.
 
     Returns
     -------
-    jnp.ndarray
-        Index array (N_cam, max_imu_per_frame) of IMU indices; -1 indicates padding
-        (no IMU sample). Returned as a JAX array for device use.
+    ImuSteps
+        Padded steps for each frame. The first frame has none.
 
     Notes
     -----
-    Host-side precomputation using NumPy avoids dynamic loop unrolling inside JIT.
-    For each frame i, finds IMU indices in the half-open interval (t_cam[i-1], t_cam[i]].
+    Steps end at every IMU sample and every camera frame, so the steps of frame
+    ``k`` always sum to ``t_cam[k] - t_cam[k - 1]``, including where the IMU
+    starts late, ends early, or has a gap. Each step uses the sample nearest its
+    end. Durations are computed in float64 because float32 cannot resolve sample
+    spacing in Unix time.
     """
-    t_imu_np = np.asarray(t_imu)
-    t_cam_np = np.asarray(t_cam)
+    t_imu_np = np.asarray(t_imu, dtype=np.float64)
+    t_cam_np = np.asarray(t_cam, dtype=np.float64)
+    n_cam = t_cam_np.size
 
-    n_cam = len(t_cam_np)
-    all_indices = []
+    in_session = (t_imu_np > t_cam_np[0]) & (t_imu_np <= t_cam_np[-1])
+    ends = np.union1d(t_imu_np[in_session], t_cam_np[1:])
+    durations = np.diff(ends, prepend=t_cam_np[0])
+    frame = np.searchsorted(t_cam_np, ends, side="left")
 
-    # First pass: collect all valid index arrays to find max length
-    for i in range(n_cam):
-        if i == 0:
-            # First frame: no IMU propagation
-            valid_indices = np.array([], dtype=np.int32)
-        else:
-            # Find IMU samples in (t_prev, t_current]
-            interval_mask = (t_imu_np > t_cam_np[i - 1]) & (t_imu_np <= t_cam_np[i])
-            valid_indices = np.nonzero(interval_mask)[0]
+    after = np.minimum(np.searchsorted(t_imu_np, ends), t_imu_np.size - 1)
+    before = np.maximum(after - 1, 0)
+    nearest = np.where(
+        np.abs(t_imu_np[after] - ends) <= np.abs(ends - t_imu_np[before]),
+        after,
+        before,
+    )
 
-        all_indices.append(valid_indices)
+    steps_per_frame = np.bincount(frame, minlength=n_cam)
+    first_step = np.cumsum(steps_per_frame) - steps_per_frame
+    slot = np.arange(ends.size) - first_step[frame]
 
-    # Compute max length from actual data
-    max_imu_per_frame = max(len(idx) for idx in all_indices)
+    shape = (n_cam, int(steps_per_frame.max()))
+    sample_index = np.full(shape, -1, dtype=np.int32)
+    dt = np.zeros(shape, dtype=np.float32)
+    is_measurement = np.zeros(shape, dtype=bool)
+    sample_index[frame, slot] = nearest
+    dt[frame, slot] = durations
+    is_measurement[frame, slot] = t_imu_np[nearest] == ends
 
-    # Second pass: pad all arrays to max length
-    padded_indices = []
-    for valid_indices in all_indices:
-        indices = np.full(max_imu_per_frame, -1, dtype=np.int32)
-        if len(valid_indices) > 0:
-            indices[: len(valid_indices)] = valid_indices
-        padded_indices.append(indices)
-
-    # Convert to JAX array for device use
-    return jnp.array(padded_indices, dtype=jnp.int32)
+    return ImuSteps(
+        sample_index=jnp.asarray(sample_index),
+        dt=jnp.asarray(dt),
+        is_measurement=jnp.asarray(is_measurement),
+    )
 
 
 # =============================================================================

@@ -19,6 +19,7 @@ from trodestrack.io.session import (
     _index_or_time_column,
     _median_led_distance,
     _validate_calibration_for_fusion,
+    _validate_mounting_for_fusion,
 )
 from trodestrack.models.ekf import EKFConfig, EKFResult
 from trodestrack.qa.imu_calibration import (
@@ -26,6 +27,7 @@ from trodestrack.qa.imu_calibration import (
     ImuCalibrationReport,
     LagFit,
 )
+from trodestrack.qa.imu_mounting import ImuMountingEstimate
 
 
 def test_load_arthur_style_parquets_removes_sample_hold_and_projects_imu(tmp_path):
@@ -63,6 +65,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01
@@ -119,6 +122,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01
@@ -244,6 +248,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 filter:
   state_mode: vision_only
@@ -283,7 +288,7 @@ outputs:
     assert captured["gyro_z"] is not None
     np.testing.assert_allclose(
         captured["gyro_z"],
-        np.array([0.0, 10.0, 20.0]) * 0.061 * np.pi / 180.0,
+        np.array([0.0, 10.0, 20.0]) * 0.070 * np.pi / 180.0,
     )
 
 
@@ -1058,6 +1063,17 @@ def _calibration_report(
     )
 
 
+def _mounting_estimate(*, forward_correlation: float = 0.9) -> ImuMountingEstimate:
+    return ImuMountingEstimate(
+        accel_magnitude_ratio=1.0,
+        tilt_deg=0.0,
+        gyro_scale_ratio=1.0,
+        forward_offset_deg=0.0,
+        forward_correlation=forward_correlation,
+        rotation=np.eye(3),
+    )
+
+
 def _calibration_config(
     *,
     state_mode: str = "2d_full",
@@ -1093,11 +1109,12 @@ def test_translation_calibration_rejects_horizontal_gravity() -> None:
 def test_translation_calibration_rejects_weak_accel_axis_alignment() -> None:
     """Weak camera/IMU acceleration matches should block translation fusion."""
 
-    report = _calibration_report(accel_correlation=0.2)
     config = _calibration_config(state_mode="2d_full")
 
-    with pytest.raises(ValueError, match="weakly matches"):
-        _validate_calibration_for_fusion(report, config)
+    with pytest.raises(ValueError, match="weakly related"):
+        _validate_mounting_for_fusion(
+            _mounting_estimate(forward_correlation=0.2), config
+        )
 
 
 def test_yaw_calibration_rejects_negative_correlation_with_field_guidance() -> None:
@@ -1123,27 +1140,29 @@ def test_orientation_without_accel_translation_skips_translation_calibration() -
 
     report = _calibration_report(
         gravity_body=(1.5, 0.0, 9.6),
-        accel_correlation=0.2,
     )
+    mounting = _mounting_estimate(forward_correlation=0.2)
     config = _calibration_config(
         state_mode="2d_cam_6dof_imu_orientation",
         enable_experimental_accel_translation=False,
     )
 
+    _validate_mounting_for_fusion(mounting, config)
     _validate_calibration_for_fusion(report, config)
 
 
 def test_orientation_with_accel_translation_uses_translation_calibration() -> None:
     """Enabling experimental translation in orientation mode should be gated."""
 
-    report = _calibration_report(accel_correlation=0.2)
     config = _calibration_config(
         state_mode="2d_cam_6dof_imu_orientation",
         enable_experimental_accel_translation=True,
     )
 
-    with pytest.raises(ValueError, match="weakly matches"):
-        _validate_calibration_for_fusion(report, config)
+    with pytest.raises(ValueError, match="weakly related"):
+        _validate_mounting_for_fusion(
+            _mounting_estimate(forward_correlation=0.2), config
+        )
 
 
 def test_imu_calibration_uses_corrected_led_identity(tmp_path, monkeypatch) -> None:
@@ -1186,6 +1205,8 @@ inputs:
   format: spikegadgets_trodes
   imu_file: data/imu.parquet
   position_file: data/position.parquet
+imu:
+  gyro_scale_dps_per_lsb: 0.070
 camera:
   meters_per_pixel: 1.0
 filter:
@@ -1256,6 +1277,8 @@ def _calibration_prepared_session() -> PreparedSession:
 
     n_imu = 4
     n_cam = 3
+    U_imu_for_calibration = np.zeros((n_imu, 6))
+    U_imu_for_calibration[:, 5] = -9.80665
     return PreparedSession(
         t_imu=np.linspace(0.0, 0.03, n_imu),
         U_imu=np.zeros((n_imu, 3)),
@@ -1267,7 +1290,7 @@ def _calibration_prepared_session() -> PreparedSession:
         led_distance=0.04,
         diagnostics={},
         config=_calibration_config(),
-        U_imu_for_calibration=np.zeros((n_imu, 6)),
+        U_imu_for_calibration=U_imu_for_calibration,
     )
 
 
@@ -1291,6 +1314,10 @@ def test_add_imu_calibration_diagnostics_still_captures_verdict_errors(monkeypat
     monkeypatch.setattr(
         "trodestrack.io.session.run_imu_calibration_diagnostics",
         lambda **kwargs: _calibration_report(),
+    )
+    monkeypatch.setattr(
+        "trodestrack.io.session.estimate_imu_mounting",
+        lambda **kwargs: _mounting_estimate(),
     )
 
     def fail_verdict(report, config):
@@ -1381,6 +1408,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01

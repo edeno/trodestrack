@@ -130,7 +130,7 @@ def validate_monotonic_timestamps(t: np.ndarray, name: str) -> None:
     """Reject timestamp arrays that are non-finite or not strictly increasing.
 
     The filter uses ``np.diff(t)`` to derive sample periods and feeds them
-    into ``compute_imu_index_arrays`` and IMU pre-integration. Non-finite
+    into ``compute_imu_steps`` and IMU pre-integration. Non-finite
     or decreasing timestamps would produce NaN/negative dt and silently
     poison the filter outputs.
 

@@ -400,3 +400,153 @@ def test_initial_swapped_prior_resolves_global_swap():
     assert corrected.diagnostics["global_identity_ambiguous"] is False
     np.testing.assert_allclose(corrected.led1, led1_true)
     np.testing.assert_allclose(corrected.led2, led2_true)
+
+
+FPS = 30.0
+LED_DISTANCE_M = 0.04
+
+
+def _led_pair(
+    heading: np.ndarray, midpoint: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return correctly labelled LEDs, each ``(n_time, 2)``, for a heading."""
+
+    if midpoint is None:
+        midpoint = np.zeros((heading.size, 2))
+    half = 0.5 * LED_DISTANCE_M * np.column_stack([np.cos(heading), np.sin(heading)])
+    return midpoint - half, midpoint + half
+
+
+def _resolve(
+    led1: np.ndarray,
+    led2: np.ndarray,
+    *,
+    t_imu: np.ndarray | None = None,
+    gyro_z: np.ndarray | None = None,
+    **config: object,
+) -> np.ndarray:
+    corrected = resolve_led_identity(
+        np.arange(len(led1)) / FPS,
+        led1,
+        led2,
+        np.isfinite(led1).all(axis=1) | np.isfinite(led2).all(axis=1),
+        led_distance=LED_DISTANCE_M,
+        config=LedIdentityConfig(mode="auto", **config),
+        t_imu=t_imu,
+        gyro_z=gyro_z,
+    )
+    return corrected.swapped
+
+
+def test_auto_keeps_tracker_labels_on_clean_sessions():
+    """Rounding error must not choose between the two whole-session labelings.
+
+    Continuity costs are unchanged when every label is flipped, so without a
+    preference for the tracker's labels a clean session is reversed at random.
+    """
+
+    n = 900
+    reversed_seeds = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        heading = np.cumsum(rng.normal(0.0, 0.05, n))
+        midpoint = np.cumsum(rng.normal(0.0, 0.003, (n, 2)), axis=0)
+        led1, led2 = _led_pair(heading, midpoint)
+        led1 = led1 + rng.normal(0.0, 0.001, (n, 2))
+        led2 = led2 + rng.normal(0.0, 0.001, (n, 2))
+        if _resolve(led1, led2).any():
+            reversed_seeds.append(seed)
+
+    assert reversed_seeds == []
+
+
+def test_turn_during_dropout_is_not_a_swap():
+    """A rat can turn 150 degrees while both LEDs are hidden for one second."""
+
+    n = 300
+    heading = np.zeros(n)
+    hidden = slice(100, 130)
+    heading[hidden] = np.linspace(0.0, np.deg2rad(150.0), 30)
+    heading[130:] = np.deg2rad(150.0)
+    led1, led2 = _led_pair(heading)
+    led1[hidden] = np.nan
+    led2[hidden] = np.nan
+
+    assert not _resolve(led1, led2, initial_state="original").any()
+
+
+def test_reflection_does_not_reverse_later_frames():
+    """Frames with implausible LED spacing carry no identity evidence.
+
+    LED2 locks onto a reflection behind the rat and returns through its side,
+    so the apparent heading jumps by 180 degrees once and never jumps back.
+    """
+
+    n = 90
+    led1, led2 = _led_pair(np.zeros(n))
+    led2[40] = [-0.14, 0.0]
+    led2[41] = [-0.02, -0.12]
+
+    assert not _resolve(led1, led2, initial_state="original").any()
+
+
+def test_transient_swap_is_corrected():
+    """A swap that begins and ends is repaired over exactly its own frames."""
+
+    n = 1800
+    led1, led2 = _led_pair(0.5 * np.sin(np.arange(n) / FPS))
+    is_swapped = np.zeros(n, dtype=bool)
+    is_swapped[600:1200] = True
+    observed1 = np.where(is_swapped[:, None], led2, led1)
+    observed2 = np.where(is_swapped[:, None], led1, led2)
+
+    np.testing.assert_array_equal(_resolve(observed1, observed2), is_swapped)
+
+
+def test_one_unreturned_reversal_does_not_relabel_the_rest_of_the_session():
+    """One ambiguous jump must not overrule minutes of tracker labels."""
+
+    n = int(150 * FPS)
+    heading = np.zeros(n)
+    heading[300:] = np.pi
+    led1, led2 = _led_pair(heading)
+
+    assert not _resolve(led1, led2)[300:].any()
+    assert not _resolve(led1, led2, initial_state="original").any()
+    assert _resolve(led1, led2, initial_state="swapped").all()
+
+
+def test_gyro_identifies_swap_across_a_dropout():
+    """The gyro must be integrated over the gap, not sampled at its midpoint.
+
+    The rat is still at the middle of the gap but has turned 180 degrees by its
+    end, so only the integral separates a real turn from swapped labels.
+    """
+
+    n = 300
+    t_imu = np.arange(0.0, n / FPS, 0.01)
+    turning = ((t_imu >= 3.5) & (t_imu < 4.0)) | ((t_imu >= 5.0) & (t_imu < 5.5))
+    gyro_z = np.where(turning, np.pi, 0.0)
+    heading = np.interp(
+        np.arange(n) / FPS, [3.5, 4.0, 5.0, 5.5], [0.0, np.pi / 2, np.pi / 2, np.pi]
+    )
+    led1, led2 = _led_pair(heading)
+    hidden = slice(100, 170)
+    after = slice(170, 300)
+
+    for is_swapped in (False, True):
+        observed1, observed2 = led1.copy(), led2.copy()
+        if is_swapped:
+            observed1[after], observed2[after] = led2[after], led1[after]
+        observed1[hidden] = np.nan
+        observed2[hidden] = np.nan
+        swapped = _resolve(
+            observed1,
+            observed2,
+            t_imu=t_imu,
+            gyro_z=gyro_z,
+            gyro_weight=5.0,
+            initial_state="original",
+        )
+        assert not swapped[:100].any()
+        assert (swapped[after] == is_swapped).all()

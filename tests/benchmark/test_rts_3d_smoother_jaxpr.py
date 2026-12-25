@@ -12,7 +12,7 @@ import pytest
 from jax.extend import core as jax_core
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter_3d
-from trodestrack.models.filter_common import compute_imu_index_arrays
+from trodestrack.models.filter_common import ImuSteps, compute_imu_steps
 from trodestrack.models.quaternion import (
     quaternion_from_rotation_vector,
     rotate_vector_body_to_world,
@@ -34,11 +34,9 @@ class RTS3DBenchmarkCase(NamedTuple):
     mask_cam: np.ndarray
     filtered_means: jnp.ndarray
     filtered_covariances: jnp.ndarray
-    t_imu_jax: jnp.ndarray
     U_imu_jax: jnp.ndarray
     mask_cam_jax: jnp.ndarray
-    imu_index_arrays: jnp.ndarray
-    dt_imu_mean: jnp.ndarray
+    imu_steps: ImuSteps
 
 
 def make_rts_3d_benchmark_case(
@@ -93,7 +91,6 @@ def make_rts_3d_benchmark_case(
         z_leds,
         np.asarray(led_offsets),
     )
-    t_imu_jax = jnp.asarray(t_imu)
     return RTS3DBenchmarkCase(
         config=config,
         layout=layout,
@@ -103,11 +100,9 @@ def make_rts_3d_benchmark_case(
         mask_cam=mask_cam,
         filtered_means=filter_result.filtered_means,
         filtered_covariances=filter_result.filtered_covariances,
-        t_imu_jax=t_imu_jax,
         U_imu_jax=jnp.asarray(U_imu),
         mask_cam_jax=jnp.asarray(mask_cam),
-        imu_index_arrays=jnp.asarray(compute_imu_index_arrays(t_imu, t_cam)),
-        dt_imu_mean=jnp.mean(jnp.diff(t_imu_jax)),
+        imu_steps=compute_imu_steps(t_imu, t_cam),
     )
 
 
@@ -154,12 +149,10 @@ def _run_rts_impl(
         filtered_means.copy(),
         filtered_means,
         filtered_covariances.copy(),
-        case.t_imu_jax,
         case.U_imu_jax,
         case.mask_cam_jax,
         True,
-        case.imu_index_arrays,
-        case.dt_imu_mean,
+        case.imu_steps,
         num_iter=num_iter,
         ekf_config=case.config,
         layout=case.layout,
@@ -177,12 +170,10 @@ def _run_rts_jit(
         filtered_means.copy(),
         filtered_means,
         filtered_covariances.copy(),
-        case.t_imu_jax,
         case.U_imu_jax,
         case.mask_cam_jax,
         True,
-        case.imu_index_arrays,
-        case.dt_imu_mean,
+        case.imu_steps,
         num_iter=num_iter,
         ekf_config=case.config,
         layout=case.layout,

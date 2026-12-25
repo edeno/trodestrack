@@ -21,12 +21,15 @@ camera:
 
 imu:
   sample_hold_strategy: gyro_z_change
-  # ``time_offset_s`` defaults to 0.0 (the schema default). For new
-  # sessions, leave this commented out and run calibration; only set
-  # an explicit lag once ``imu_calibration_report.txt`` shows a
-  # non-zero yaw-rate lag. The bundled Arthur slice happens to need
-  # ~10 ms of correction (uncomment to reproduce the calibrated run).
-  # time_offset_s: 0.01
+  # Older headstages; newer modular stacking headstages need 0.0153.
+  gyro_scale_dps_per_lsb: 0.070
+  accel_scale_g_per_lsb: 0.000061
+  # Copy the rotation from ``imu_calibration_report.txt`` if a run is refused
+  # because of the mounting, or before enabling accel-driven translation.
+  # sensor_to_body_rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+  # Added to IMU timestamps. To remove a yaw-rate lag shown in
+  # ``imu_calibration_report.txt``, use its negative.
+  # time_offset_s: 0.0
   mode: 3d
   run_calibration: true
   require_calibration_for_fusion: true
@@ -34,7 +37,7 @@ imu:
   # Accel-driven translation is rejected when stationary gravity still has too
   # much horizontal component or camera/IMU acceleration axes align poorly.
   calibration_max_horizontal_gravity_mps2: 1.0
-  calibration_min_accel_axis_correlation_for_translation: 0.5
+  calibration_min_accel_axis_correlation_for_translation: 0.3
 
 filter:
   # Conservative real-data fused mode: use the 6-DOF IMU for orientation while
@@ -45,14 +48,10 @@ filter:
   use_mahalanobis_gating: false
 
 led_identity:
-  mode: auto
-  # Use original/swapped when you know the whole session starts with a specific
-  # LED identity; auto cannot infer a global all-session label reversal and
-  # writes a diagnostics warning.
-  initial_state: auto
-  transition_penalty: 2.0
-  gyro_weight: 0.0
-  max_speed_mps: 3.0
+  # Trodes tells the LEDs apart by colour, so its labels rarely swap. Use auto
+  # for trackers that do swap labels, with initial_state: swapped if the whole
+  # session is reversed (auto cannot detect that).
+  mode: none
 
 outputs:
   output_dir: ../runs/arthur_session

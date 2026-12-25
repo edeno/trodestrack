@@ -24,8 +24,9 @@ from jax import jacfwd, lax, vmap
 
 from trodestrack.models.ekf import EKF3DResult, EKFConfig, EKFResult
 from trodestrack.models.filter_common import (
+    ImuSteps,
     build_quaternion_transition_jacobian,
-    compute_imu_index_arrays,
+    compute_imu_steps,
     dynamics_function,
     normalize_state_orientation,
     psd_solve,
@@ -204,12 +205,10 @@ def _rts_smoother_impl(
     lin_means_init: jnp.ndarray,
     filtered_means: jnp.ndarray,
     filtered_covs: jnp.ndarray,
-    t_imu_jax: jnp.ndarray,
     U_imu_jax: jnp.ndarray,
     mask_cam_jax: jnp.ndarray,
     mask_is_provided: bool,
-    imu_index_arrays: jnp.ndarray,
-    dt_imu_mean: jnp.ndarray,
+    imu_steps: ImuSteps,
     *,
     num_iter: int,
     ekf_config: EKFConfig,
@@ -227,21 +226,17 @@ def _rts_smoother_impl(
         P_k: jnp.ndarray,
         x_k_lin: jnp.ndarray,
     ):
-        imu_indices = imu_index_arrays[t_idx + 1]
+        frame_steps = (imu_steps.sample_index[t_idx + 1], imu_steps.dt[t_idx + 1])
         in_blackout = has_mask & (~mask_cam_jax[t_idx + 1])
 
-        def propagate_one_imu(carry, imu_idx):
+        def propagate_one_imu(carry, step):
+            imu_idx, dt = step
             x_in, P_in, F_accum, x_lin_in = carry
             is_valid = imu_idx >= 0
 
             def do_propagate(state_cov_F_lin):
                 x_s, P_s, F_prev, x_lin_s = state_cov_F_lin
                 u = U_imu_jax[imu_idx]
-                dt = lax.cond(
-                    imu_idx > 0,
-                    lambda: t_imu_jax[imu_idx] - t_imu_jax[imu_idx - 1],
-                    lambda: dt_imu_mean,
-                )
 
                 x_pred, F_k = _transition_mean_and_jacobian(
                     x_s,
@@ -298,7 +293,7 @@ def _rts_smoother_impl(
 
         F_init = jnp.eye(n)
         (x_pred, P_pred, F_total, _), _ = lax.scan(
-            propagate_one_imu, (x_k, P_k, F_init, x_k_lin), imu_indices
+            propagate_one_imu, (x_k, P_k, F_init, x_k_lin), frame_steps
         )
 
         G = psd_solve(P_pred, F_total @ P_k).T
@@ -515,7 +510,6 @@ def rts_smoother(
             )
 
     # Convert to JAX arrays
-    t_imu_jax = jnp.array(t_imu)
     U_imu_jax = jnp.array(U_imu)
 
     # Copy filtered arrays before donation to avoid invalidating filter_result
@@ -523,8 +517,7 @@ def rts_smoother(
     filtered_means = filter_result.filtered_means.copy()
     filtered_covs = filter_result.filtered_covariances.copy()
 
-    dt_imu_mean = jnp.mean(jnp.diff(t_imu_jax))
-    imu_index_arrays = compute_imu_index_arrays(t_imu, t_cam)
+    imu_steps = compute_imu_steps(t_imu, t_cam)
 
     vision_mask, mask_is_provided = _smoother_vision_mask(
         filter_result,
@@ -542,12 +535,10 @@ def rts_smoother(
         lin_scratch,
         filtered_means,
         filtered_covs,
-        t_imu_jax,
         U_imu_jax,
         mask_cam_jax,
         mask_is_provided,
-        imu_index_arrays,
-        dt_imu_mean,
+        imu_steps,
         num_iter=num_iter,
         ekf_config=ekf_config,
         layout=layout,
@@ -579,11 +570,9 @@ SIGMA_POINT_SMOOTHER_DONATE_ARGNUMS: tuple[int, ...] = (0, 1)
 def _sigma_point_smoother_impl(
     filtered_means: jnp.ndarray,
     filtered_covs: jnp.ndarray,
-    t_imu_jax: jnp.ndarray,
     U_imu_jax: jnp.ndarray,
     t_cam_jax: jnp.ndarray,
-    imu_index_arrays: jnp.ndarray,
-    dt_imu_mean: jnp.ndarray,
+    imu_steps: ImuSteps,
     mask_cam_jax: jnp.ndarray,
     w_mean: jnp.ndarray,
     w_cov: jnp.ndarray,
@@ -624,7 +613,7 @@ def _sigma_point_smoother_impl(
         tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]
             m_pred (n,), P_pred (n, n), S_cross = P(x_k, x_{k+1}) (n, n).
         """
-        imu_indices = imu_index_arrays[t_idx + 1]
+        frame_steps = (imu_steps.sample_index[t_idx + 1], imu_steps.dt[t_idx + 1])
 
         # Blackout-aware noise scaling (mirrors EKF RTS smoother)
         # Use target-frame rule to match forward filter behavior
@@ -637,18 +626,14 @@ def _sigma_point_smoother_impl(
         h_idx = get_heading_index(layout)
         has_heading = h_idx < n
 
-        def propagate_one_imu(carry, imu_idx):
+        def propagate_one_imu(carry, step):
+            imu_idx, dt = step
             x_in, P_in = carry
             is_valid = imu_idx >= 0
 
             def do_propagate(state_cov):
                 x_s, P_s = state_cov
                 u = U_imu_jax[imu_idx]
-                dt = lax.cond(
-                    imu_idx > 0,
-                    lambda: t_imu_jax[imu_idx] - t_imu_jax[imu_idx - 1],
-                    lambda: jnp.array(dt_imu_mean),
-                )
 
                 # Generate sigma points
                 sigmas = compute_sigma_points(x_s, P_s, n, lamb)
@@ -690,7 +675,7 @@ def _sigma_point_smoother_impl(
             return lax.cond(is_valid, do_propagate, no_propagate, (x_in, P_in)), None
 
         # Propagate through all IMU samples
-        (x_pred, P_pred), _ = lax.scan(propagate_one_imu, (x_k, P_k), imu_indices)
+        (x_pred, P_pred), _ = lax.scan(propagate_one_imu, (x_k, P_k), frame_steps)
 
         # Compute cross-covariance for smoother gain
         # We do one more sigma-point transform from x_k to x_pred
@@ -699,21 +684,17 @@ def _sigma_point_smoother_impl(
 
         # Propagate these sigma points through all IMU steps
         def propagate_sigma_through_all_imu(sigma_start):
-            def prop_one(x_in, imu_idx):
+            def prop_one(x_in, step):
+                imu_idx, dt = step
                 is_valid = imu_idx >= 0
 
                 def do_prop(x):
                     u = U_imu_jax[imu_idx]
-                    dt = lax.cond(
-                        imu_idx > 0,
-                        lambda: t_imu_jax[imu_idx] - t_imu_jax[imu_idx - 1],
-                        lambda: jnp.array(dt_imu_mean),
-                    )
                     return f(x, u, dt)
 
                 return lax.cond(is_valid, do_prop, lambda x: x, x_in), None
 
-            x_out, _ = lax.scan(prop_one, sigma_start, imu_indices)
+            x_out, _ = lax.scan(prop_one, sigma_start, frame_steps)
             return x_out
 
         sigmas_pred = vmap(propagate_sigma_through_all_imu)(sigmas_k)
@@ -895,7 +876,6 @@ def sigma_point_smoother(
             )
 
     # Convert to JAX arrays
-    t_imu_jax = jnp.array(t_imu)
     U_imu_jax = jnp.array(U_imu)
     t_cam_jax = jnp.array(t_cam)
 
@@ -928,11 +908,8 @@ def sigma_point_smoother(
         [jnp.array([w_cov_0]), jnp.full(2 * n, 1.0 / (2 * (n + lamb)))]
     )
 
-    # Compute mean IMU dt
-    dt_imu_mean = jnp.mean(jnp.diff(t_imu_jax))
-
-    # Precompute IMU index arrays (host-side, using shared utility)
-    imu_index_arrays = compute_imu_index_arrays(t_imu, t_cam)
+    # Host-side, because the number of steps depends on the timestamps
+    imu_steps = compute_imu_steps(t_imu, t_cam)
 
     # Resolve state layout once for this smoother run
     layout = get_layout(ukf_config.state_mode)
@@ -941,11 +918,9 @@ def sigma_point_smoother(
     smoothed_means, smoothed_covs = _sigma_point_smoother_jit(
         filtered_means,
         filtered_covs,
-        t_imu_jax,
         U_imu_jax,
         t_cam_jax,
-        imu_index_arrays,
-        dt_imu_mean,
+        imu_steps,
         mask_cam_jax,
         w_mean,
         w_cov,

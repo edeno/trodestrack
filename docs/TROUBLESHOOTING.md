@@ -153,8 +153,8 @@ sim['Z_cam_led2'] = sim['Z_cam_led2'] * scale_m_per_pixel
 **If IMU units are wrong:**
 ```python
 # Check conversion from raw to SI units (see PRD Section 5)
-# Gyro: raw * 0.061 * (π/180) = rad/s
-# Accel: raw * 0.000061 * 9.80665 = m/s²
+# Gyro: raw * 0.070 * (π/180) = rad/s (0.0153 on newer modular stacking headstages)
+# Accel: raw * 0.000061 * 9.80665 = m/s² (1/256 on firmware before version 3)
 ```
 
 **If covariance initialization is too small:**
@@ -370,8 +370,10 @@ but if the front/back identities stay swapped across frames the swapped pair can
 become a self-consistent measurement and the filter accepts it as truth —
 heading flips 180°. Use config-driven pre-filter LED identity correction
 (`led_identity.mode: auto`) before running the EKF/UKF. If the whole session is
-globally reversed, set `led_identity.initial_state: original` or `swapped`;
-continuity alone cannot identify that global convention.
+globally reversed, set `led_identity.initial_state: swapped`; continuity alone
+cannot identify that global convention. Swaps lasting more than about 20
+seconds may be left alone unless you lower `led_identity.swap_cost_per_s`, because from LED
+motion they look the same as a tracking error followed by correct labels.
 Wall reflections can still create local identity mistakes even with pre-filter
 identity correction; keep Mahalanobis gating/outlier rejection enabled for those
 frames.

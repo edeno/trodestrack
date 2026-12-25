@@ -1005,7 +1005,7 @@ def simulate_rat_imu(config: RatIMUSimConfig | None = None, seed: int = 0) -> Si
     #   3) Sort by exposure time so downstream code that assumes strictly
     #      increasing camera timestamps holds. The EKF
     #      builds (t_cam[i-1], t_cam[i]] IMU intervals via
-    #      compute_imu_index_arrays; a non-monotonic step empties an
+    #      compute_imu_steps; a non-monotonic step empties an
     #      interval, while a tied step is rejected by validate_timestamps.
     #      np.searchsorted in the diagnostic-video loader also requires a
     #      sorted t_cam_exp. We sort jittered timestamps (rather than

@@ -26,6 +26,8 @@ camera:
 
 imu:
   mode: 3d
+  # Older headstages; newer modular stacking headstages need 0.0153.
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: true
 
 filter:
@@ -34,7 +36,8 @@ filter:
   use_gravity_orientation_update: true
 
 led_identity:
-  mode: auto
+  # Trodes tells the LEDs apart by colour, so its labels rarely swap.
+  mode: none
 
 outputs:
   output_dir: ../runs/arthur_session_with_ttl_events

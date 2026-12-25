@@ -22,7 +22,7 @@ trodestrack is designed for **SpikeGadgets headstages** with integrated 6-axis I
 
 **Official Hardware Specifications** (source: [SpikeGadgets Product Manual](https://spikegadgets.com/documentation/)):
 - **3-axis accelerometer**: ±2g range, 16-bit signed (0.000061g per LSB)
-- **3-axis gyroscope**: ±2000 deg/s range, 16-bit signed (0.061 deg/s per LSB)
+- **3-axis gyroscope**: ±2000 deg/s range, 16-bit signed (0.070 deg/s per LSB measured on older headstages, 0.0153 on newer ones; see [IMU mounting and scale](#imu-mounting-and-scale))
 - **Sensor refresh rate**: 104 Hz (when both sensors enabled)
 - **Internal sampling**: 500 Hz per sensor (both enabled), 1 kHz (single sensor)
 - **Output format**: Sample-and-hold repeats expand 104 Hz data to ~20-30 kHz nominal rate
@@ -120,6 +120,8 @@ inputs:
   position_file: path/to/position.parquet
 camera:
   meters_per_pixel: 0.0022
+imu:
+  gyro_scale_dps_per_lsb: 0.070  # depends on the headstage; newer modular ones need 0.0153
 filter:
   state_mode: 2d_cam_6dof_imu_orientation
   enable_experimental_accel_translation: false
@@ -128,8 +130,7 @@ filter:
 outputs:
   output_dir: runs/session_001
 led_identity:
-  mode: auto
-  initial_state: auto
+  mode: none  # keep the tracker's labels; see "auto" below
 ```
 
 Run forward filtering or offline smoothing:
@@ -141,7 +142,19 @@ uv run trodestrack smooth --config session.yaml
 
 The config loader supports prepared text arrays and SpikeGadgets IMU parquet plus Trodes dual-LED parquet. Real-data IMU-fused runs write loader/calibration diagnostics and run a vision-only plausibility check before accepting fused output; this roughly doubles filter runtime when `outputs.run_safety_checks: true`. The safety check gates trajectory envelope, speed, and fused-vs-vision position deviation. It requires enough dual-LED frames to estimate the camera midpoint envelope (`outputs.safety_min_dual_led_frames`, default `20`), while single-LED frames still contribute to fused-vs-vision deviation checks. Accelerometer-driven translation also requires stationary gravity to have a small horizontal component and camera/IMU acceleration axes to correlate above the configured thresholds. For tilted headstages, start with `2d_cam_6dof_imu_orientation` and leave accelerometer-driven translation disabled until the safety check passes. This validated default fuses 6-DOF IMU orientation with camera position; it does not claim accelerometer-driven position integration.
 
-See [`examples/session_spikegadgets_trodes.yaml`](examples/session_spikegadgets_trodes.yaml) for a runnable template with the real-data safety and LED-identity options spelled out. Set `led_identity.initial_state: original` or `swapped` when you know the first valid dual-LED frame's label convention; `auto` cannot infer a global all-session label reversal from continuity alone.
+See [`examples/session_spikegadgets_trodes.yaml`](examples/session_spikegadgets_trodes.yaml) for a runnable template with the real-data safety and LED-identity options spelled out. LED identity correction is off in this template because Trodes tells the LEDs apart by colour, so its labels rarely swap. For trackers that do swap labels, set `led_identity.mode: auto`. It keeps the tracker's labels unless the LED motion contradicts them, repairs most swaps that end within about 20 seconds, and cannot detect a whole-session reversal; for that, set `initial_state: swapped`. Raise `swap_cost_per_s` to trust the tracker more, or lower it to accept longer swaps.
+
+### IMU mounting and scale
+
+Sensor scales depend on the headstage. The gyro scale has no default: a session that uses the gyro stops until you set it, and prints a rough estimate from the recording to show which row applies. A wrong scale is refused in the same way, except that a recording with too little turning cannot reveal a wrong gyro scale.
+
+| Headstage | `imu.gyro_scale_dps_per_lsb` | `imu.accel_scale_g_per_lsb` |
+|---|---|---|
+| Older 128-channel, HH256, Neuropixels | 0.070 | 0.000061 (default) |
+| Newer modular stacking | 0.0153 | 0.000061 |
+| Older firmware (before version 3) | 0.070 | 0.00390625 |
+
+**IMU mounting.** Trodes images have y pointing down, so the camera frame's z-axis points into the floor and a resting accelerometer reads −g along it. That is the default gravity for this input format; set `filter.imu_gravity_body` only if your images have y pointing up. If the headstage is mounted sideways or on its side, `imu.sensor_to_body_rotation` rotates both sensors into the body frame (x from LED1 to LED2). Every calibrated run writes the rotation it estimates from gravity and the LEDs to `imu_calibration_report.txt`. A run is refused when the sensor is on its side, when either scale is wrong, or when the gyro turns opposite to the LEDs. Accelerometer-driven translation also needs the forward axis to be right.
 
 ### Python API Examples
 

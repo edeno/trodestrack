@@ -8,6 +8,15 @@ import numpy as np
 
 from trodestrack.config.schemas import LedIdentityConfig
 
+# LED spacing further than this fraction from ``led_distance`` means at least
+# one LED is not where the tracker says (reflection, held position), so the
+# apparent heading carries no identity evidence.
+_SPACING_TOLERANCE = 0.3
+# Tracking error allowed in a frame-to-frame heading change, in radians.
+_HEADING_STEP_SCALE_RAD = 0.75
+# Fast head turn, in rad/s; widens the allowed change across longer gaps.
+_TURN_RATE_SCALE_RADPS = 5.0
+
 
 @dataclass(frozen=True)
 class CorrectedLEDIdentity:
@@ -33,12 +42,19 @@ def resolve_led_identity(
     """Resolve persistent LED swaps with a two-state dynamic program.
 
     State 0 keeps the observed labels. State 1 swaps LED1/LED2. The transition
-    cost favors temporal continuity of each physical LED, with optional gyro
-    heading consistency. Missing/non-finite dual-LED frames are carried through
-    unchanged and do not force identity switches. ``config.initial_state`` can
-    anchor the first valid dual-LED frame when the whole session has a known
-    original/swapped label convention; without that prior, a global all-session
-    swap is unidentifiable from continuity alone.
+    cost favors temporal continuity of each physical LED, with optional
+    consistency between the LED heading and the integrated gyro.
+
+    Continuity only says whether labels changed between two frames, so one wrong
+    decision would relabel everything after it. Time spent away from the
+    session's label convention therefore costs ``config.swap_cost_per_s``: swaps
+    that end are repaired, while a single unreturned reversal is applied only if
+    little of the session follows it. The convention is the tracker's own labels
+    unless ``config.initial_state`` is ``"swapped"``; a whole-session swap cannot
+    be detected from continuity.
+
+    Frames without both LEDs, or whose LED spacing is far from
+    ``led_distance``, give no evidence and inherit the surrounding state.
     """
 
     led1_arr = _validate_led_array(led1, "led1")
@@ -90,8 +106,13 @@ def resolve_led_identity(
     )
 
     n = t_arr.shape[0]
-    valid_indices = np.flatnonzero(dual_valid)
+    spacing = np.linalg.norm(led2_arr - led1_arr, axis=1)
+    plausible = dual_valid & (
+        np.abs(spacing - led_distance) <= _SPACING_TOLERANCE * led_distance
+    )
+    valid_indices = np.flatnonzero(plausible)
     if valid_indices.size == 0:
+        n_dual = int(dual_valid.sum())
         return CorrectedLEDIdentity(
             led1=led1_arr.copy(),
             led2=led2_arr.copy(),
@@ -99,7 +120,8 @@ def resolve_led_identity(
             diagnostics={
                 "mode": "auto",
                 "n_swapped": 0,
-                "dual_led_frame_count": 0,
+                "dual_led_frame_count": n_dual,
+                "plausible_spacing_frame_count": 0,
                 "fraction_swapped": 0.0,
                 "initial_state": config.initial_state,
                 "global_identity_ambiguous": True,
@@ -107,23 +129,31 @@ def resolve_led_identity(
                     "LED identity correction did not run because the session "
                     "has no dual-LED frames; auto mode requires at least one "
                     "frame with both LEDs finite to estimate the swap pattern."
+                    if n_dual == 0
+                    else "LED identity correction did not run because no frame "
+                    f"has LED spacing near led_distance={led_distance:.4g} m; "
+                    "check led_distance and camera.meters_per_pixel."
                 ),
                 "transition_penalty": float(config.transition_penalty),
                 "gyro_weight": float(config.gyro_weight),
+                "swap_cost_per_s": float(config.swap_cost_per_s),
             },
         )
 
+    gyro_angle = _integrated_gyro(t_arr, t_imu, gyro_z)
+    departure_cost_per_s = config.swap_cost_per_s * (
+        np.array([1.0, 0.0])
+        if config.initial_state == "swapped"
+        else np.array([0.0, 1.0])
+    )
     costs = np.full((valid_indices.size, 2), np.inf)
     back = np.zeros((valid_indices.size, 2), dtype=np.int8)
-    first_idx = int(valid_indices[0])
-    costs[0] = _observation_cost(
-        assignments[first_idx], True, led_distance
-    ) + _initial_state_cost(config.initial_state)
+    costs[0] = _initial_state_cost(config.initial_state)
 
     for k in range(1, valid_indices.size):
         prev_idx = int(valid_indices[k - 1])
         idx = int(valid_indices[k])
-        obs_cost = _observation_cost(assignments[idx], True, led_distance)
+        departure_cost = departure_cost_per_s * max(t_arr[idx] - t_arr[prev_idx], 0.0)
         for state in (0, 1):
             best_cost = np.inf
             best_prev = 0
@@ -132,16 +162,14 @@ def resolve_led_identity(
                     t_arr,
                     assignments,
                     headings,
-                    dual_valid,
                     prev_idx,
                     idx,
                     prev,
                     state,
                     config=config,
-                    t_imu=t_imu,
-                    gyro_z=gyro_z,
+                    gyro_angle=gyro_angle,
                 )
-                candidate = costs[k - 1, prev] + trans_cost + obs_cost[state]
+                candidate = costs[k - 1, prev] + trans_cost + departure_cost[state]
                 if candidate < best_cost:
                     best_cost = candidate
                     best_prev = prev
@@ -187,7 +215,8 @@ def resolve_led_identity(
             "mode": "auto",
             "n_swapped": int(swapped.sum()),
             "fraction_swapped": float(swapped.mean()) if swapped.size else 0.0,
-            "dual_led_frame_count": int(valid_indices.size),
+            "dual_led_frame_count": int(dual_valid.sum()),
+            "plausible_spacing_frame_count": int(valid_indices.size),
             "led_distance_m": float(led_distance),
             "initial_state": config.initial_state,
             "global_identity_ambiguous": config.initial_state == "auto",
@@ -201,6 +230,7 @@ def resolve_led_identity(
             ),
             "transition_penalty": float(config.transition_penalty),
             "gyro_weight": float(config.gyro_weight),
+            "swap_cost_per_s": float(config.swap_cost_per_s),
         },
     )
 
@@ -295,14 +325,21 @@ def _validate_led_array(a: np.ndarray, name: str) -> np.ndarray:
     return arr
 
 
-def _observation_cost(
-    assignment: np.ndarray, dual_valid: bool, led_distance: float
-) -> np.ndarray:
-    if not dual_valid:
-        return np.zeros(2)
-    spacing = np.linalg.norm(assignment[:, 1] - assignment[:, 0], axis=1)
-    sigma = max(0.02, 0.25 * led_distance)
-    return ((spacing - led_distance) / sigma) ** 2
+def _integrated_gyro(
+    t_cam: np.ndarray, t_imu: np.ndarray | None, gyro_z: np.ndarray | None
+) -> np.ndarray | None:
+    """Integrate yaw rate to camera times.
+
+    Returns shape ``(n_cam,)`` in radians, NaN outside the IMU recording, or
+    None when there is no gyro.
+    """
+    if t_imu is None or gyro_z is None or len(t_imu) < 2:
+        return None
+    t = np.asarray(t_imu, dtype=float)
+    rate = np.asarray(gyro_z, dtype=float)
+    steps = 0.5 * (rate[1:] + rate[:-1]) * np.diff(t)
+    angle = np.concatenate([[0.0], np.cumsum(steps)])
+    return np.interp(t_cam, t, angle, left=np.nan, right=np.nan)
 
 
 def _initial_state_cost(initial_state: str) -> np.ndarray:
@@ -317,20 +354,15 @@ def _transition_cost(
     t_cam: np.ndarray,
     assignments: np.ndarray,
     headings: np.ndarray,
-    dual_valid: np.ndarray,
     prev_i: int,
     i: int,
     prev_state: int,
     state: int,
     *,
     config: LedIdentityConfig,
-    t_imu: np.ndarray | None,
-    gyro_z: np.ndarray | None,
+    gyro_angle: np.ndarray | None,
 ) -> float:
     penalty = config.transition_penalty if state != prev_state else 0.0
-    if not (dual_valid[prev_i] and dual_valid[i]):
-        return penalty
-
     dt = max(float(t_cam[i] - t_cam[prev_i]), 1e-6)
     prev = assignments[prev_i, prev_state]
     cur = assignments[i, state]
@@ -345,19 +377,15 @@ def _transition_cost(
         ) ** 2
 
     heading_delta = _wrap(headings[i, state] - headings[prev_i, prev_state])
-    expected_delta = 0.0
-    if (
-        config.gyro_weight > 0
-        and t_imu is not None
-        and gyro_z is not None
-        and len(t_imu) >= 2
-    ):
-        t_mid = 0.5 * (t_cam[prev_i] + t_cam[i])
-        expected_delta = float(np.interp(t_mid, t_imu, gyro_z) * dt)
-    heading_continuity = (_wrap(heading_delta) / 0.75) ** 2
-    heading_cost = (
-        config.gyro_weight * (_wrap(heading_delta - expected_delta) / 0.5) ** 2
-    )
+    heading_scale = np.hypot(_HEADING_STEP_SCALE_RAD, _TURN_RATE_SCALE_RADPS * dt)
+    heading_continuity = (heading_delta / heading_scale) ** 2
+    heading_cost = 0.0
+    if config.gyro_weight > 0 and gyro_angle is not None:
+        gyro_delta = gyro_angle[i] - gyro_angle[prev_i]
+        if np.isfinite(gyro_delta):
+            heading_cost = (
+                config.gyro_weight * (_wrap(heading_delta - gyro_delta) / 0.5) ** 2
+            )
     return float(penalty + continuity + speed_cost + heading_continuity + heading_cost)
 
 

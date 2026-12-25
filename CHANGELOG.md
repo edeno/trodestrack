@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Check headings from earlier SpikeGadgets/Trodes runs.** Two of the fixes below affect saved results, and the safety check does not look at heading. With `led_identity.mode: auto`, heading may be reversed by 180° for long stretches: look for `fraction_swapped` well above zero under `led_identity` in the run's `session_diagnostics.json`. IMU-fused runs may also have the wrong heading while LEDs were hidden, whatever that value says. Rerun either kind.
+
+### Fixed
+
+- **LED identity correction** (`led_identity.mode: auto`) no longer reverses correctly labelled sessions. One wrong decision after a reflection or a short LED loss used to swap front and back for the rest of the session, and clean sessions could be reversed entirely by rounding error. Labels now depart from the tracker's own only when that is worth `led_identity.swap_cost_per_s` (new, default 0.3) for each second it lasts; frames with implausible LED spacing are ignored as evidence; larger turns are allowed across longer gaps; and `gyro_weight` compares against the gyro integrated over the gap rather than one sample at its midpoint. Swaps lasting more than about 20 seconds may now be left alone; lower `swap_cost_per_s` to correct them.
+- **Missing IMU samples** no longer stop the clock. Frames without IMU samples used to be predicted with zero elapsed time, so a gap, a late start, or an early end in the IMU stream froze the estimate while its claimed uncertainty stayed at about 1 mm, even with the camera working and even in `vision_only` mode. The EKF (2D and 3D), UKF, and both smoothers now split time at IMU samples and camera frames, so each frame's steps always add up to the frame interval. Results with complete IMU data change by well under a millimetre in typical frames.
+- **Unix timestamps** passed directly to the filters no longer produce NaN output. Sample and frame spacing are computed in float64.
+- **IMU gravity direction** for SpikeGadgets/Trodes sessions. Trodes images have y pointing down, so a resting accelerometer reads −g along the camera frame's z-axis, but the default assumed +g. The orientation update then turned the head upside down, and the gyro drove the heading the wrong way whenever LEDs were lost. `filter.imu_gravity_body` now defaults to `(0, 0, -imu.gravity_mps2)` for this format; explicit values are kept.
+- **IMU calibration** now refuses recordings whose accelerometer or gyro scale, mounting, or turn direction contradicts gravity and the LEDs, and prints the setting to use. It previously accepted a gyro scale 4.6 times too large, an accelerometer scale 64 times too large, and a sensor mounted on its side.
+
+### Added
+
+- `imu.sensor_to_body_rotation`: one rotation applied to both the gyro and the accelerometer. Calibrated runs estimate it and write it to `imu_calibration_report.txt`.
+- `imu.calibration_max_scale_factor`, `imu.calibration_max_tilt_deg`, and `imu.calibration_max_forward_offset_deg_for_translation` set the new limits.
+
+### Changed
+
+- **Breaking:** `imu.gyro_scale_dps_per_lsb` no longer has a default (it was 0.061) and must be set for SpikeGadgets/Trodes sessions that use the gyro: IMU-fused modes, and `led_identity.mode: auto` with a nonzero `gyro_weight`. Use 0.070 for older 128-channel, HH256, and Neuropixels headstages, and 0.0153 for newer modular stacking headstages. A session without it stops and prints a rough estimate from the recording that shows which value applies. `vision_only` sessions still load without it, but skip IMU calibration.
+- Accelerometer-driven translation is now checked against the sensor's estimated forward direction instead of per-axis correlations that ignored sign and axis. `imu.calibration_min_accel_axis_correlation_for_translation` applies to that estimate and defaults to 0.3 instead of 0.5.
+- `models.filter_common.compute_imu_index_arrays` is replaced by `compute_imu_steps`, which returns the sample, duration, and measured/held flag of every prediction step.
+- The SpikeGadgets/Trodes example and the README and quickstart templates now use `led_identity.mode: none`, because Trodes' colour-tracked labels rarely swap.
+
 ## [0.3.0] - 2026-05-22
 
 Six-phase post-0.2.0 review pass: critical silent-failure fixes, comprehensive test coverage, scaffolding cleanup, type hardening, CLI UX overhaul, and filter polish. Net delta vs 0.2.0: ~+3000 src LOC, ~+3500 test LOC, test count 887 → 967.
