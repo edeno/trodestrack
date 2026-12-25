@@ -103,7 +103,7 @@ TrodesTrack is designed for **SpikeGadgets headstages** with integrated 6-axis I
 | Sensor | Range | Resolution |
 |--------|-------|------------|
 | Accelerometer | +/- 2g | 16-bit (0.000061g/LSB) |
-| Gyroscope | +/- 2000 deg/s | 16-bit (0.061 deg/s/LSB) |
+| Gyroscope | +/- 2000 deg/s (older headstages) | 16-bit (0.070 deg/s/LSB; 0.0153 on newer modular stacking headstages) |
 | Refresh Rate | 104 Hz | (both sensors enabled) |
 
 **Video Tracking:**

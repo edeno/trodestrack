@@ -23,6 +23,11 @@ from trodestrack.qa.imu_calibration import (
     format_imu_calibration_report,
     run_imu_calibration_diagnostics,
 )
+from trodestrack.qa.imu_mounting import (
+    ImuMountingEstimate,
+    estimate_imu_mounting,
+    format_imu_mounting_estimate,
+)
 
 DEG_TO_RAD = np.pi / 180.0
 
@@ -132,9 +137,15 @@ def write_session_diagnostics(
 
     calibration = session.diagnostics.get("imu_calibration")
     if isinstance(calibration, ImuCalibrationReport):
-        (output_dir / "imu_calibration_report.txt").write_text(
-            format_imu_calibration_report(calibration) + "\n"
-        )
+        report_text = format_imu_calibration_report(calibration) + "\n"
+        mounting = session.diagnostics.get("imu_mounting")
+        if isinstance(mounting, ImuMountingEstimate):
+            report_text += (
+                f"\n{format_imu_mounting_estimate(mounting)}\n"
+                "To align the IMU with gravity and the LEDs:\n"
+                f"{_rotation_advice(mounting, session.config)}\n"
+            )
+        (output_dir / "imu_calibration_report.txt").write_text(report_text)
         with (output_dir / "imu_calibration_report.json").open("w") as f:
             json.dump(_json_ready(calibration), f, indent=2, sort_keys=True)
 
@@ -516,10 +527,22 @@ def _add_imu_calibration_diagnostics(session: PreparedSession) -> PreparedSessio
         led2=session.Z_cam_led2,
     )
     diagnostics["imu_calibration"] = report
+    assert config.filter.imu_gravity_body is not None  # set for Trodes sessions
+    mounting = estimate_imu_mounting(
+        t_imu=session.t_imu,
+        gyro_xyz=U_full[:, :3],
+        accel_xyz=U_full[:, 3:6],
+        t_cam=session.t_cam,
+        led1=session.Z_cam_led1,
+        led2=session.Z_cam_led2,
+        gravity_body=config.filter.imu_gravity_body,
+    )
+    diagnostics["imu_mounting"] = mounting
     diagnostics["imu_calibration_led_identity_applied"] = (
         config.led_identity.mode == "auto"
     )
     try:
+        _validate_mounting_for_fusion(mounting, config)
         _validate_calibration_for_fusion(report, config)
     except ValueError as e:
         diagnostics["imu_calibration_error"] = str(e)
@@ -585,42 +608,32 @@ def _validate_time_vector(t: np.ndarray, name: str) -> None:
 
 
 def _convert_imu_to_si(imu_df: pd.DataFrame, config: SessionConfig) -> np.ndarray:
-    cols = config.imu.axis_map
-    signs = config.imu.axis_signs
-    gyro_scale = config.imu.gyro_scale_dps_per_lsb * DEG_TO_RAD
-    accel_scale = config.imu.accel_scale_g_per_lsb * config.imu.gravity_mps2
-    values = {
-        "gyro_x": signs.get("gyro_x", 1.0)
-        * imu_df[cols["gyro_x"]].to_numpy()
-        * gyro_scale,
-        "gyro_y": signs.get("gyro_y", 1.0)
-        * imu_df[cols["gyro_y"]].to_numpy()
-        * gyro_scale,
-        "gyro_z": signs.get("gyro_z", 1.0)
-        * imu_df[cols["gyro_z"]].to_numpy()
-        * gyro_scale,
-        "accel_x": signs.get("accel_x", 1.0)
-        * imu_df[cols["accel_x"]].to_numpy()
-        * accel_scale,
-        "accel_y": signs.get("accel_y", 1.0)
-        * imu_df[cols["accel_y"]].to_numpy()
-        * accel_scale,
-        "accel_z": signs.get("accel_z", 1.0)
-        * imu_df[cols["accel_z"]].to_numpy()
-        * accel_scale,
-    }
-    if config.imu.mode == "2d":
-        return np.column_stack([values["gyro_z"], values["accel_x"], values["accel_y"]])
-    return np.column_stack(
-        [
-            values["gyro_x"],
-            values["gyro_y"],
-            values["gyro_z"],
-            values["accel_x"],
-            values["accel_y"],
-            values["accel_z"],
-        ]
-    )
+    """Convert raw counts to rad/s and m/s² in the body frame.
+
+    Returns ``(n_imu, 6)`` as gyro xyz then accel xyz, or ``(n_imu, 3)`` as
+    gyro z, accel x, accel y for ``imu.mode: 2d``.
+    """
+    imu = config.imu
+    gyro_scale = imu.gyro_scale_dps_per_lsb * DEG_TO_RAD
+    accel_scale = imu.accel_scale_g_per_lsb * imu.gravity_mps2
+
+    def sensor_axes(sensor: str, scale: float) -> np.ndarray:
+        return np.column_stack(
+            [
+                imu.axis_signs[name] * imu_df[imu.axis_map[name]].to_numpy() * scale
+                for name in (f"{sensor}_x", f"{sensor}_y", f"{sensor}_z")
+            ]
+        )
+
+    gyro = sensor_axes("gyro", gyro_scale)
+    accel = sensor_axes("accel", accel_scale)
+    if imu.sensor_to_body_rotation is not None:
+        rotation = np.asarray(imu.sensor_to_body_rotation, dtype=float)
+        gyro = np.einsum("ij,nj->ni", rotation, gyro)
+        accel = np.einsum("ij,nj->ni", rotation, accel)
+    if imu.mode == "2d":
+        return np.column_stack([gyro[:, 2], accel[:, :2]])
+    return np.column_stack([gyro, accel])
 
 
 def _project_imu_for_filter(U_full: np.ndarray, state_mode: str) -> np.ndarray:
@@ -740,27 +753,106 @@ def _validate_calibration_for_fusion(
             "requires a calibrated headstage orientation. Use "
             "state_mode: 2d_cam_6dof_imu_orientation with "
             "enable_experimental_accel_translation: false, use "
-            "state_mode: vision_only, or fix IMU axis/gravity calibration."
+            "state_mode: vision_only, or set imu.sensor_to_body_rotation to the "
+            "value in imu_calibration_report.txt. If that value is already set, "
+            "the animal rests with its head tilted from its average posture."
         )
 
-    accel_correlations = [
-        abs(diag.correlation)
-        for diag in report.accel_axis_diagnostics
-        if np.isfinite(diag.correlation)
-    ]
-    min_accel_correlation = min(accel_correlations, default=0.0)
+
+def _validate_mounting_for_fusion(
+    mounting: ImuMountingEstimate, config: SessionConfig
+) -> None:
+    """Raise if the configured scale, gravity, or mounting contradicts the data."""
+
+    if not _uses_imu(config.filter.state_mode):
+        return
+    imu = config.imu
+
+    def scale_is_wrong(ratio: float) -> bool:
+        limit = imu.calibration_max_scale_factor
+        return not 1.0 / limit <= ratio <= limit
+
+    if mounting.accel_magnitude_ratio == 0.0:
+        raise ValueError(
+            "the accelerometer reads zero throughout, so it was off or its "
+            "columns are wrong. Check imu.axis_map, or use state_mode: vision_only."
+        )
+    if scale_is_wrong(mounting.accel_magnitude_ratio):
+        suggested = imu.accel_scale_g_per_lsb / mounting.accel_magnitude_ratio
+        raise ValueError(
+            "the accelerometer reads "
+            f"{mounting.accel_magnitude_ratio:.3g} times gravity. Its scale "
+            "depends on the headstage; this recording needs about\n"
+            f"  imu.accel_scale_g_per_lsb: {suggested:.3g}"
+        )
+
+    # NaN means the animal turned too little to tell; it is reported, not refused.
+    gyro_ratio = mounting.gyro_scale_ratio
+    if gyro_ratio < 0.0:
+        raise ValueError(
+            "the gyro turns in the opposite direction to the LEDs once gravity "
+            "is taken along filter.imu_gravity_body. For images with y pointing "
+            "down, filter.imu_gravity_body must have negative z (the default for "
+            "this input format). Otherwise imu.axis_map and imu.axis_signs "
+            "describe a mirrored sensor: use imu.sensor_to_body_rotation instead "
+            "of flipping single axes."
+        )
+    if scale_is_wrong(gyro_ratio) and not np.isnan(gyro_ratio):
+        suggested = imu.gyro_scale_dps_per_lsb * gyro_ratio
+        raise ValueError(
+            "LED turns are "
+            f"{gyro_ratio:.3g} times the gyro turns. The gyro scale depends on "
+            "the headstage; this recording needs about\n"
+            f"  imu.gyro_scale_dps_per_lsb: {suggested:.3g}"
+        )
+
+    if mounting.tilt_deg > imu.calibration_max_tilt_deg:
+        raise ValueError(
+            f"the IMU is mounted {mounting.tilt_deg:.0f} degrees away from "
+            f"upright.\n{_rotation_advice(mounting, config)}"
+        )
+    if not _uses_accel_translation(config):
+        return
+
+    min_correlation = imu.calibration_min_accel_axis_correlation_for_translation
+    if mounting.forward_correlation < min_correlation:
+        raise ValueError(
+            "camera and IMU accelerations are weakly related "
+            f"(correlation={mounting.forward_correlation:.3f}, "
+            f"min={min_correlation}), so the sensor's forward axis cannot be "
+            "checked. Set enable_experimental_accel_translation: false with "
+            "state_mode: 2d_cam_6dof_imu_orientation, or use "
+            "state_mode: vision_only."
+        )
+    max_offset = imu.calibration_max_forward_offset_deg_for_translation
+    if abs(mounting.forward_offset_deg) > max_offset:
+        raise ValueError(
+            "the IMU's forward axis is "
+            f"{mounting.forward_offset_deg:+.0f} degrees from the LED1-to-LED2 "
+            "direction, so accelerometer-driven translation would push the "
+            f"wrong way.\n{_rotation_advice(mounting, config)}"
+        )
+
+
+def _rotation_advice(mounting: ImuMountingEstimate, config: SessionConfig) -> str:
+    """Return the YAML setting that corrects the mounting, with its caveat."""
+
+    current = config.imu.sensor_to_body_rotation
+    rotation = mounting.rotation @ (np.eye(3) if current is None else current)
+    rows = ", ".join(
+        "[" + ", ".join(f"{value + 0.0:.4f}" for value in row) + "]" for row in rotation
+    )
+    advice = f"Set\n  imu.sensor_to_body_rotation: [{rows}]"
     if (
-        min_accel_correlation
+        mounting.forward_correlation
         < config.imu.calibration_min_accel_axis_correlation_for_translation
     ):
-        raise ValueError(
-            "camera-derived acceleration weakly matches IMU accelerometer axes "
-            f"(minimum absolute correlation={min_accel_correlation:.3f}); "
-            "accelerometer-driven translation requires reliable axis/sign/time "
-            "alignment. Use state_mode: 2d_cam_6dof_imu_orientation with "
-            "enable_experimental_accel_translation: false, use "
-            "state_mode: vision_only, or fix IMU calibration."
+        advice += (
+            "\nIts forward direction is uncertain (camera/IMU acceleration "
+            f"correlation {mounting.forward_correlation:.2f}); keep "
+            "accelerometer-driven translation off."
         )
+    return advice
 
 
 def _uses_imu(state_mode: str) -> bool:

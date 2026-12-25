@@ -1,0 +1,444 @@
+"""Mounting, gravity, and scale of the IMU in SpikeGadgets/Trodes sessions.
+
+The synthetic recordings follow the Trodes image convention: x right, y down,
+and therefore z into the floor. A level, resting accelerometer in that frame
+reads one g along -z.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from trodestrack.config import SessionConfig, load_session_config
+from trodestrack.io.session import load_session, write_session_diagnostics
+from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
+from trodestrack.models.filter_common import state_yaw
+from trodestrack.models.state_layout import get_layout
+from trodestrack.qa.imu_mounting import estimate_imu_mounting
+
+GRAVITY = 9.80665
+GRAVITY_BODY = (0.0, 0.0, -GRAVITY)
+GYRO_DPS_PER_LSB = 0.070
+ACCEL_G_PER_LSB = 0.000061
+METERS_PER_PIXEL = 0.002
+
+
+def _rotation(axis: str, degrees: float) -> np.ndarray:
+    c, s = np.cos(np.deg2rad(degrees)), np.sin(np.deg2rad(degrees))
+    return {
+        "x": np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]),
+        "y": np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]),
+        "z": np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]),
+    }[axis]
+
+
+# Sensor-to-body rotations: sideways and tilted, and gravity on the sensor's -x.
+MOUNTINGS = {
+    "aligned": np.eye(3),
+    "sideways_tilted": _rotation("z", -95.0) @ _rotation("x", 20.0),
+    "on_its_side": _rotation("z", 170.0) @ _rotation("y", -90.0),
+}
+
+
+class Recording(NamedTuple):
+    t_imu: np.ndarray
+    gyro_body: np.ndarray
+    accel_body: np.ndarray
+    t_cam: np.ndarray
+    led1: np.ndarray
+    led2: np.ndarray
+    heading: np.ndarray
+
+
+def _recording(*, duration_s: float = 120.0, turning: float = 1.0) -> Recording:
+    """Smooth walking with large turns, pauses, and small sensor noise."""
+
+    t_imu = np.arange(0.0, duration_s, 0.01)
+    t_cam = np.arange(0.5, duration_s - 0.5, 1.0 / 30.0)
+
+    def heading(t: np.ndarray) -> np.ndarray:
+        return turning * (2.5 * np.sin(0.9 * t) + 1.0 * np.sin(2.3 * t + 1.0))
+
+    # The walking envelope reaches zero, which provides stationary samples.
+    def position(t: np.ndarray) -> np.ndarray:
+        envelope = np.clip(np.sin(2.0 * np.pi * t / 40.0), 0.0, None) ** 2
+        return envelope[:, None] * np.column_stack(
+            [0.3 * np.sin(1.9 * t), 0.3 * np.cos(2.6 * t)]
+        )
+
+    step = 1e-3
+    yaw_rate = (heading(t_imu + step) - heading(t_imu - step)) / (2.0 * step)
+    accel_world = (
+        position(t_imu + step) - 2.0 * position(t_imu) + position(t_imu - step)
+    ) / step**2
+    c, s = np.cos(heading(t_imu)), np.sin(heading(t_imu))
+    accel_body = np.column_stack(
+        [
+            c * accel_world[:, 0] + s * accel_world[:, 1],
+            -s * accel_world[:, 0] + c * accel_world[:, 1],
+            np.full(t_imu.size, -GRAVITY),
+        ]
+    )
+    zeros = np.zeros(t_imu.size)
+    gyro_body = np.column_stack([zeros, zeros, yaw_rate])
+
+    rng = np.random.default_rng(0)
+    half = 0.02 * np.column_stack([np.cos(heading(t_cam)), np.sin(heading(t_cam))])
+    center = position(t_cam) + 0.5
+    return Recording(
+        t_imu=t_imu,
+        gyro_body=gyro_body + rng.normal(0.0, 0.005, gyro_body.shape),
+        accel_body=accel_body + rng.normal(0.0, 0.05, accel_body.shape),
+        t_cam=t_cam,
+        led1=center - half + rng.normal(0.0, 0.001, center.shape),
+        led2=center + half + rng.normal(0.0, 0.001, center.shape),
+        heading=heading(t_cam),
+    )
+
+
+def _to_sensor(body: np.ndarray, sensor_to_body: np.ndarray) -> np.ndarray:
+    """Express body-frame vectors ``(n_time, 3)`` in the sensor's own axes."""
+
+    return np.einsum("ji,nj->ni", sensor_to_body, body)
+
+
+def _angle_between_deg(a: np.ndarray, b: np.ndarray) -> float:
+    cosine = 0.5 * (np.trace(a @ b.T) - 1.0)
+    return float(np.rad2deg(np.arccos(np.clip(cosine, -1.0, 1.0))))
+
+
+def _estimate(recording: Recording, gyro: np.ndarray, accel: np.ndarray):
+    return estimate_imu_mounting(
+        t_imu=recording.t_imu,
+        gyro_xyz=gyro,
+        accel_xyz=accel,
+        t_cam=recording.t_cam,
+        led1=recording.led1,
+        led2=recording.led2,
+        gravity_body=GRAVITY_BODY,
+    )
+
+
+@pytest.mark.parametrize("name", MOUNTINGS)
+def test_estimate_recovers_mounting(name: str) -> None:
+    recording = _recording()
+    sensor_to_body = MOUNTINGS[name]
+
+    estimate = _estimate(
+        recording,
+        _to_sensor(recording.gyro_body, sensor_to_body),
+        _to_sensor(recording.accel_body, sensor_to_body),
+    )
+
+    assert _angle_between_deg(estimate.rotation, sensor_to_body) < 4.0
+    assert np.linalg.det(estimate.rotation) == pytest.approx(1.0)
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+    assert estimate.accel_magnitude_ratio == pytest.approx(1.0, abs=0.05)
+    assert estimate.forward_correlation > 0.8
+
+
+@pytest.mark.parametrize("true_over_configured", [0.22, 0.5, 4.6])
+def test_estimate_recovers_gyro_scale(true_over_configured: float) -> None:
+    recording = _recording()
+
+    estimate = _estimate(
+        recording, recording.gyro_body / true_over_configured, recording.accel_body
+    )
+
+    assert estimate.gyro_scale_ratio == pytest.approx(true_over_configured, rel=0.05)
+
+
+def test_mirrored_gyro_has_negative_scale() -> None:
+    """A left-handed axis assignment turns the opposite way to the LEDs."""
+
+    recording = _recording()
+
+    estimate = _estimate(recording, -recording.gyro_body, recording.accel_body)
+
+    assert estimate.gyro_scale_ratio == pytest.approx(-1.0, abs=0.05)
+
+
+def test_scale_is_undetermined_without_turning() -> None:
+    recording = _recording(turning=0.01)
+
+    estimate = _estimate(recording, 3.0 * recording.gyro_body, recording.accel_body)
+
+    assert np.isnan(estimate.gyro_scale_ratio)
+
+
+def test_led_dropouts_do_not_bias_the_estimate() -> None:
+    recording = _recording()
+    hidden = (recording.t_cam % 7.0) < 1.0
+    recording.led1[hidden] = np.nan
+    recording.led2[hidden] = [0.0, 0.0]
+    sensor_to_body = MOUNTINGS["sideways_tilted"]
+
+    estimate = _estimate(
+        recording,
+        _to_sensor(recording.gyro_body, sensor_to_body),
+        _to_sensor(recording.accel_body, sensor_to_body),
+    )
+
+    assert _angle_between_deg(estimate.rotation, sensor_to_body) < 5.0
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+
+
+def _write_session(
+    directory: Path,
+    recording: Recording,
+    sensor_to_body: np.ndarray,
+    *,
+    gyro_dps_per_lsb: float = GYRO_DPS_PER_LSB,
+    led_visible: np.ndarray | None = None,
+    imu: dict[str, object] | None = None,
+    state_mode: str = "2d_cam_6dof_imu_orientation",
+    enable_accel_translation: bool = False,
+) -> SessionConfig:
+    """Write raw-count parquets as a headstage with this mounting records them."""
+
+    gyro = _to_sensor(recording.gyro_body, sensor_to_body)
+    accel = _to_sensor(recording.accel_body, sensor_to_body)
+    gyro_lsb = np.round(np.rad2deg(gyro) / gyro_dps_per_lsb)
+    accel_lsb = np.round(accel / GRAVITY / ACCEL_G_PER_LSB)
+    columns = {"time": recording.t_imu}
+    for i, axis in enumerate("XYZ"):
+        columns[f"Headstage_Gyro{axis}"] = gyro_lsb[:, i]
+        columns[f"Headstage_Accel{axis}"] = accel_lsb[:, i]
+    pd.DataFrame(columns).to_parquet(directory / "imu.parquet")
+
+    leds = np.column_stack([recording.led1, recording.led2]) / METERS_PER_PIXEL
+    if led_visible is not None:
+        leds = np.where(led_visible[:, None], leds, np.nan)
+    pd.DataFrame(leds, columns=["xloc", "yloc", "xloc2", "yloc2"]).assign(
+        time=recording.t_cam
+    ).to_parquet(directory / "position.parquet")
+
+    config = {
+        "inputs": {
+            "format": "spikegadgets_trodes",
+            "imu_file": "imu.parquet",
+            "position_file": "position.parquet",
+        },
+        "camera": {"meters_per_pixel": METERS_PER_PIXEL},
+        "imu": {"sample_hold_strategy": "none", **(imu or {})},
+        "filter": {
+            "state_mode": state_mode,
+            "enable_experimental_accel_translation": enable_accel_translation,
+            "use_mahalanobis_gating": False,
+        },
+    }
+    path = directory / "session.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return load_session_config(path)
+
+
+def _calibration_error(config: SessionConfig) -> str | None:
+    error = load_session(config).diagnostics.get("imu_calibration_error")
+    return None if error is None else str(error)
+
+
+def test_rotation_is_applied_to_both_sensors(tmp_path: Path) -> None:
+    recording = _recording(duration_s=60.0)
+    sensor_to_body = MOUNTINGS["on_its_side"]
+    config = _write_session(
+        tmp_path,
+        recording,
+        sensor_to_body,
+        imu={"sensor_to_body_rotation": sensor_to_body.tolist()},
+    )
+
+    session = load_session(config)
+
+    np.testing.assert_allclose(session.U_imu[:, :3], recording.gyro_body, atol=2e-3)
+    np.testing.assert_allclose(session.U_imu[:, 3:], recording.accel_body, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        np.diag([1.0, 1.0, -1.0]),
+        np.diag([2.0, 1.0, 0.5]),
+        np.full((3, 3), np.nan),
+        np.eye(2),
+    ],
+    ids=["mirror", "stretch", "nan", "wrong_shape"],
+)
+def test_config_rejects_matrices_that_are_not_rotations(matrix: np.ndarray) -> None:
+    with pytest.raises(ValueError, match="sensor_to_body_rotation"):
+        SessionConfig.model_validate(
+            {
+                "inputs": {
+                    "format": "spikegadgets_trodes",
+                    "imu_file": "imu.parquet",
+                    "position_file": "position.parquet",
+                },
+                "imu": {"sensor_to_body_rotation": matrix.tolist()},
+            }
+        )
+
+
+def test_correct_session_passes_calibration(tmp_path: Path) -> None:
+    config = _write_session(tmp_path, _recording(), np.eye(3))
+
+    assert _calibration_error(config) is None
+
+
+def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
+    tmp_path: Path,
+) -> None:
+    """Newer headstages record 0.0153 dps per count, not 0.070."""
+
+    config = _write_session(tmp_path, _recording(), np.eye(3), gyro_dps_per_lsb=0.0153)
+
+    error = _calibration_error(config)
+
+    assert error is not None
+    suggested = float(error.rpartition("imu.gyro_scale_dps_per_lsb: ")[2])
+    assert suggested == pytest.approx(0.0153, rel=0.05)
+
+
+def test_wrong_accel_scale_is_refused(tmp_path: Path) -> None:
+    """Older firmware records 1/256 g per count, 64 times the default."""
+
+    config = _write_session(
+        tmp_path, _recording(), np.eye(3), imu={"accel_scale_g_per_lsb": 1.0 / 256.0}
+    )
+
+    error = _calibration_error(config)
+
+    assert error is not None
+    suggested = float(error.rpartition("imu.accel_scale_g_per_lsb: ")[2])
+    assert suggested == pytest.approx(ACCEL_G_PER_LSB, rel=0.01)
+
+
+def test_headstage_on_its_side_is_refused_until_the_suggested_rotation_is_set(
+    tmp_path: Path,
+) -> None:
+    recording = _recording()
+    sensor_to_body = MOUNTINGS["on_its_side"]
+
+    error = _calibration_error(_write_session(tmp_path, recording, sensor_to_body))
+
+    assert error is not None
+    _, setting, value = error.partition("imu.sensor_to_body_rotation: ")
+    assert setting, error
+    suggested = yaml.safe_load(value.splitlines()[0])
+    assert _angle_between_deg(np.asarray(suggested), sensor_to_body) < 4.0
+    corrected = _write_session(
+        tmp_path,
+        recording,
+        sensor_to_body,
+        imu={"sensor_to_body_rotation": suggested},
+    )
+    assert _calibration_error(corrected) is None
+
+
+def test_report_gives_the_rotation_even_when_the_run_is_accepted(
+    tmp_path: Path,
+) -> None:
+    """A sideways sensor is accepted for orientation, but should be reported."""
+
+    sideways = _rotation("z", -95.0)
+    session = load_session(_write_session(tmp_path, _recording(), sideways))
+
+    write_session_diagnostics(session, tmp_path / "run")
+
+    report = (tmp_path / "run" / "imu_calibration_report.txt").read_text()
+    _, setting, value = report.partition("imu.sensor_to_body_rotation: ")
+    assert setting, report
+    suggested = np.asarray(yaml.safe_load(value.splitlines()[0]))
+    assert _angle_between_deg(suggested, sideways) < 4.0
+
+
+def test_reversed_turn_direction_is_refused(tmp_path: Path) -> None:
+    signs = dict.fromkeys(
+        ("gyro_x", "gyro_y", "gyro_z", "accel_x", "accel_y", "accel_z"), 1.0
+    )
+    config = _write_session(
+        tmp_path,
+        _recording(),
+        np.eye(3),
+        imu={"axis_signs": {**signs, "gyro_z": -1.0}},
+    )
+
+    error = _calibration_error(config)
+
+    assert error is not None
+    assert "opposite" in error
+
+
+def test_accel_translation_requires_the_forward_axis(tmp_path: Path) -> None:
+    """A level but sideways sensor points its acceleration the wrong way."""
+
+    recording = _recording()
+    sideways = _rotation("z", -95.0)
+
+    def error(**kwargs: object) -> str | None:
+        return _calibration_error(
+            _write_session(tmp_path, recording, sideways, **kwargs)
+        )
+
+    assert error() is None
+    refused = error(enable_accel_translation=True)
+    assert refused is not None
+    assert "imu.sensor_to_body_rotation" in refused
+    assert (
+        error(
+            enable_accel_translation=True,
+            imu={"sensor_to_body_rotation": sideways.tolist()},
+        )
+        is None
+    )
+
+
+def test_heading_survives_led_loss_with_default_gravity(tmp_path: Path) -> None:
+    """The default gravity must agree with y-down images.
+
+    With gravity reversed, the orientation update turns the head upside down
+    and the gyro then drives the heading the wrong way while LEDs are hidden.
+    """
+
+    recording = _recording(duration_s=60.0)
+    hidden = (recording.t_cam > 30.0) & (recording.t_cam < 33.0)
+    config = _write_session(tmp_path, recording, np.eye(3), led_visible=~hidden)
+    session = load_session(config)
+    filter_config = EKFConfig(
+        **config.filter.to_ekf_kwargs(led_distance=session.led_distance)
+    )
+
+    result = extended_kalman_filter(
+        filter_config,
+        session.t_imu,
+        session.U_imu,
+        session.t_cam,
+        session.Z_cam_led1,
+        session.Z_cam_led2,
+        session.mask_cam,
+    )
+
+    layout = get_layout(filter_config.state_mode)
+    means = np.asarray(result.filtered_means)
+    yaw = np.array([float(state_yaw(m, layout)) for m in means[hidden]])
+    error = np.angle(np.exp(1j * (yaw - recording.heading[hidden])))
+    assert np.rad2deg(np.abs(error).max()) < 10.0
+
+
+def test_explicit_gravity_is_kept(tmp_path: Path) -> None:
+    config = SessionConfig.model_validate(
+        {
+            "inputs": {
+                "format": "spikegadgets_trodes",
+                "imu_file": "imu.parquet",
+                "position_file": "position.parquet",
+            },
+            "filter": {"imu_gravity_body": [0.0, 0.0, 9.7]},
+        }
+    )
+
+    assert config.filter.imu_gravity_body == (0.0, 0.0, 9.7)

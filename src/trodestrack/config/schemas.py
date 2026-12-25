@@ -8,7 +8,7 @@ from typing import Literal, get_args
 
 import numpy as np
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class InputsConfig(BaseModel):
@@ -82,7 +82,11 @@ class IMUConfig(BaseModel):
     # silently mirror the trajectory while ``axis_signs`` still
     # appears to read +1; the documented way to flip an axis is
     # ``axis_signs``.
-    gyro_scale_dps_per_lsb: float = Field(default=0.061, gt=0.0)
+    #
+    # The gyro scale depends on the headstage: 0.070 on the older 128-channel,
+    # HH256, and Neuropixels headstages, 0.0153 on the newer modular stacking
+    # headstages. Older firmware records acceleration at 1/256 g per count.
+    gyro_scale_dps_per_lsb: float = Field(default=0.070, gt=0.0)
     accel_scale_g_per_lsb: float = Field(default=0.000061, gt=0.0)
     gravity_mps2: float = Field(default=9.80665, gt=0.0)
 
@@ -106,12 +110,47 @@ class IMUConfig(BaseModel):
             "accel_z": 1.0,
         }
     )
+    # Rows of the 3x3 rotation from sensor axes (after ``axis_map`` and
+    # ``axis_signs``) to the body frame: x from LED1 to LED2, z into the floor
+    # for Trodes images, whose y-axis points down. Applied to both sensors.
+    sensor_to_body_rotation: (
+        tuple[
+            tuple[float, float, float],
+            tuple[float, float, float],
+            tuple[float, float, float],
+        ]
+        | None
+    ) = None
 
     run_calibration: bool = True
     require_calibration_for_fusion: bool = True
     calibration_min_yaw_correlation: float = 0.1
     calibration_max_horizontal_gravity_mps2: float = 1.0
-    calibration_min_accel_axis_correlation_for_translation: float = 0.5
+    calibration_min_accel_axis_correlation_for_translation: float = 0.3
+    # Largest accepted factor between configured and estimated sensor scales.
+    # Estimates vary by up to 1.2x between sessions; wrong headstage scales
+    # differ by 4x or more.
+    calibration_max_scale_factor: float = Field(default=1.5, gt=1.0)
+    calibration_max_tilt_deg: float = Field(default=60.0, gt=0.0, le=180.0)
+    calibration_max_forward_offset_deg_for_translation: float = Field(
+        default=20.0, gt=0.0, le=180.0
+    )
+
+    @field_validator("sensor_to_body_rotation")
+    @classmethod
+    def _validate_rotation(
+        cls, value: tuple[tuple[float, ...], ...] | None
+    ) -> tuple[tuple[float, ...], ...] | None:
+        if value is None:
+            return value
+        matrix = np.asarray(value, dtype=float)
+        is_orthonormal = np.allclose(matrix @ matrix.T, np.eye(3), atol=1e-3)
+        if not is_orthonormal or np.linalg.det(matrix) < 0.0:
+            raise ValueError(
+                "imu.sensor_to_body_rotation must be a rotation matrix: "
+                "orthonormal rows and determinant +1 (a mirror image has -1)."
+            )
+        return value
 
     @model_validator(mode="after")
     def _validate_axis_keys(self) -> IMUConfig:
@@ -524,6 +563,19 @@ class SessionConfig(BaseModel):
     outputs: OutputsConfig = Field(default_factory=OutputsConfig)
     led_identity: LedIdentityConfig = Field(default_factory=LedIdentityConfig)
     ttl_events: TTLEventsConfig | None = None
+
+    @model_validator(mode="after")
+    def _default_trodes_gravity(self) -> SessionConfig:
+        # Trodes images have y pointing down, so a right-handed camera frame
+        # has z pointing into the floor and a resting accelerometer reads -g.
+        if (
+            self.inputs.format == "spikegadgets_trodes"
+            and self.filter.imu_gravity_body is None
+        ):
+            self.filter = self.filter.model_copy(
+                update={"imu_gravity_body": (0.0, 0.0, -self.imu.gravity_mps2)}
+            )
+        return self
 
 
 def load_session_config(path: str | Path) -> SessionConfig:

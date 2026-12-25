@@ -153,8 +153,8 @@ sim['Z_cam_led2'] = sim['Z_cam_led2'] * scale_m_per_pixel
 **If IMU units are wrong:**
 ```python
 # Check conversion from raw to SI units (see PRD Section 5)
-# Gyro: raw * 0.061 * (π/180) = rad/s
-# Accel: raw * 0.000061 * 9.80665 = m/s²
+# Gyro: raw * 0.070 * (π/180) = rad/s (0.0153 on newer modular stacking headstages)
+# Accel: raw * 0.000061 * 9.80665 = m/s² (1/256 on firmware before version 3)
 ```
 
 **If covariance initialization is too small:**

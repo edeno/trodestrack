@@ -65,8 +65,8 @@ Tracked scripts (work once the inputs above are in place):
 ### Gyroscope (±2000 deg/s range)
 
 ```python
-GYRO_SCALE = 0.061  # deg/s per LSB (2000/32767)
-gyro_deg_s = raw_value * 0.061
+GYRO_SCALE = 0.070  # deg/s per LSB, measured by integrating turns between still moments
+gyro_deg_s = raw_value * 0.070
 gyro_rad_s = gyro_deg_s * (np.pi / 180)
 ```
 
@@ -121,7 +121,7 @@ To determine which physical direction each axis corresponds to in our data, we a
 
 - Measured mean accelerometer values across the entire session
 - The axis with the largest magnitude mean is aligned with gravity (vertical)
-- Result: **Accel Z = -8.55 m/s²** → Z-axis points upward in body frame
+- Result: **Accel Z = -8.55 m/s²** → Z-axis points downward (a resting accelerometer reads +g on an axis that points up)
 
 **Method 2: Variance Analysis**
 
@@ -162,7 +162,7 @@ The 3-axis accelerometer measures **specific force** (linear acceleration + grav
 
 **Key Insight**: When the rat is upright and stationary, the accelerometer reads:
 
-- X ≈ 0, Y ≈ 0, Z ≈ -9.81 m/s² (gravity pulls "down" in body frame)
+- X ≈ 0, Y ≈ 0, Z ≈ -9.81 m/s² (the floor pushes up, and Z points down)
 - When tilted, gravity components appear in X and Y axes too
 
 ### Why 2D Tracking Uses Only a Subset
