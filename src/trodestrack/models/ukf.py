@@ -36,9 +36,10 @@ from jax import Array, lax, tree_util, vmap
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
     FilterState,
+    ImuSteps,
     camera_stationary_zupt_gate_2d,
     chi2_threshold,
-    compute_imu_index_arrays,
+    compute_imu_steps,
     dynamics_function,
     estimate_led_spacing,
     imu_stationary_zupt_gate,
@@ -759,7 +760,6 @@ UNSCENTED_KALMAN_FILTER_DONATE_ARGNUMS: tuple[int, ...] = ()
 def _unscented_kalman_filter_impl(
     initial_state: UKFState,
     initial_zupt_context: jnp.ndarray,
-    t_imu_jax: jnp.ndarray,
     U_imu_jax: jnp.ndarray,
     t_cam_jax: jnp.ndarray,
     Z_cam_led1_jax: jnp.ndarray,
@@ -769,8 +769,7 @@ def _unscented_kalman_filter_impl(
     event_source_anchors_jax: jnp.ndarray,
     event_source_covariances_jax: jnp.ndarray,
     event_indices_per_frame_jax: jnp.ndarray,
-    imu_index_arrays: jnp.ndarray,
-    dt_imu_mean: jnp.ndarray,
+    imu_steps: ImuSteps,
     *,
     config_for_filter: UKFConfig,
     layout: StateLayout,
@@ -823,24 +822,17 @@ def _unscented_kalman_filter_impl(
         # Propagate using IMU samples in this segment
         def propagate_from_prev(state_in):
             """Propagate from previous camera frame to current."""
-            # Get IMU indices for this interval
-            imu_indices = imu_index_arrays[t_idx]
+            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
 
             # Predict forward using each IMU sample
-            def propagate_imu(state, imu_idx):
+            def propagate_imu(state, step):
                 """Propagate state with single IMU measurement."""
+                imu_idx, dt = step
                 # Skip invalid indices
                 is_valid = imu_idx >= 0
 
                 def do_propagate(s):
-                    # Get IMU sample and timestep
                     u = U_imu_jax[imu_idx]
-                    # Compute dt (use mean when at first index)
-                    dt = lax.cond(
-                        imu_idx > 0,
-                        lambda: t_imu_jax[imu_idx] - t_imu_jax[imu_idx - 1],
-                        lambda: jnp.array(dt_imu_mean),
-                    )
                     return predict_step(
                         s, u, dt, config_for_filter, frame_has_led, layout=layout
                     )
@@ -850,7 +842,7 @@ def _unscented_kalman_filter_impl(
 
                 return lax.cond(is_valid, do_propagate, no_propagate, state), None
 
-            state_out, _ = lax.scan(propagate_imu, state_in, imu_indices)
+            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
             return state_out
 
         def no_propagate(state_in):
@@ -881,9 +873,9 @@ def _unscented_kalman_filter_impl(
         )
 
         has_seen_vision_next = has_seen_vision_prev | frame_has_led
-        zupt_imu_indices = imu_index_arrays[t_idx]
+        zupt_imu_indices = imu_steps.sample_index[t_idx]
         zupt_imu_samples = U_imu_jax[jnp.maximum(zupt_imu_indices, 0)]
-        zupt_imu_valid = zupt_imu_indices >= 0
+        zupt_imu_valid = imu_steps.is_measurement[t_idx]
         imu_stationary = imu_stationary_zupt_gate(
             zupt_imu_samples,
             zupt_imu_valid,
@@ -1068,7 +1060,7 @@ def unscented_kalman_filter(
     )
 
     # Reject non-finite / non-monotonic timestamps. Without this, NaN
-    # entries propagate through compute_imu_index_arrays / dt and the
+    # entries propagate through compute_imu_steps / dt and the
     # filter silently returns NaN means.
     validate_timestamps(
         t_imu, name="t_imu", func_name="unscented_kalman_filter", min_size=2
@@ -1088,9 +1080,10 @@ def unscented_kalman_filter(
         func_name="unscented_kalman_filter",
     )
 
-    t_imu_jax = jnp.array(t_imu)
     U_imu_jax = jnp.array(U_imu)
-    t_cam_jax = jnp.array(t_cam)
+    # Only differences are used; subtract the start in float64 because float32
+    # cannot resolve frame spacing in Unix time.
+    t_cam_jax = jnp.asarray(np.asarray(t_cam, dtype=np.float64) - float(t_cam[0]))
     Z_cam_led1_jax = jnp.array(Z_cam_led1)
     Z_cam_led2_jax = jnp.array(Z_cam_led2)
     mask_cam_jax = jnp.array(mask_cam)
@@ -1140,13 +1133,8 @@ def unscented_kalman_filter(
     # Resolve state layout once for this run
     layout = get_layout(config_for_filter.state_mode)
 
-    # Compute mean IMU timestep for fallback
-    dt_imu_mean = jnp.mean(
-        jnp.diff(t_imu_jax)
-    )  # Keep as JAX scalar for JIT compatibility
-
-    # Precompute IMU index arrays (host-side, using shared utility)
-    imu_index_arrays = compute_imu_index_arrays(t_imu, t_cam)
+    # Host-side, because the number of steps depends on the timestamps
+    imu_steps = compute_imu_steps(t_imu, t_cam)
 
     (
         event_source_anchors_jax,
@@ -1172,7 +1160,6 @@ def unscented_kalman_filter(
     ) = _unscented_kalman_filter_jit(
         initial_state,
         jnp.asarray(initial_zupt_context, dtype=bool),
-        t_imu_jax,
         U_imu_jax,
         t_cam_jax,
         Z_cam_led1_jax,
@@ -1182,8 +1169,7 @@ def unscented_kalman_filter(
         event_source_anchors_jax,
         event_source_covariances_jax,
         event_indices_per_frame_jax,
-        imu_index_arrays,
-        dt_imu_mean,
+        imu_steps,
         config_for_filter=config_for_filter,
         layout=layout,
         max_events_per_frame=max_events_per_frame,

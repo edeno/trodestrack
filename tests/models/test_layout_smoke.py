@@ -17,7 +17,7 @@ from trodestrack.models.ekf import (
 from trodestrack.models.filter_common import (
     FilterState,
     build_quaternion_transition_jacobian,
-    compute_imu_index_arrays,
+    compute_imu_steps,
     dynamics_function,
     initialize_state,
     measurement_function,
@@ -635,7 +635,6 @@ def test_ekf_3d_core_traces_with_jax_scalar_loglik() -> None:
     t_cam = np.array([0.0, 0.1, 0.2], dtype=np.float32)
     t_imu = np.array([0.0, 0.05, 0.1, 0.15, 0.2], dtype=np.float32)
     t_cam_jax = jnp.asarray(t_cam)
-    t_imu_jax = jnp.asarray(t_imu)
     z_leds_one = jnp.array([0.0, 0.0, 0.2], dtype=jnp.float32)[None, :] + led_offsets
     z_leds = jnp.repeat(
         z_leds_one[None, :, :],
@@ -647,13 +646,12 @@ def test_ekf_3d_core_traces_with_jax_scalar_loglik() -> None:
     mean = mean.at[jnp.array(layout.heading_idx)].set(jnp.array([1.0, 0.0, 0.0, 0.0]))
     mean = mean.at[jnp.array(layout.pos_idx)].set(jnp.array([0.0, 0.0, 0.2]))
     initial_state = FilterState(mean=mean, cov=jnp.eye(layout.n, dtype=jnp.float32))
-    imu_index_arrays = compute_imu_index_arrays(t_imu, t_cam)
+    imu_steps = compute_imu_steps(t_imu, t_cam)
 
     def run_core(U_imu_arg: jnp.ndarray, z_leds_arg: jnp.ndarray) -> jnp.ndarray:
         result = _extended_kalman_filter_3d_core(
             config,
             jnp.asarray(True),
-            t_imu_jax,
             U_imu_arg,
             t_cam_jax,
             z_leds_arg,
@@ -661,7 +659,7 @@ def test_ekf_3d_core_traces_with_jax_scalar_loglik() -> None:
             None,
             None,
             initial_state,
-            imu_index_arrays,
+            imu_steps,
             layout=layout,
         )
         return result.marginal_loglik

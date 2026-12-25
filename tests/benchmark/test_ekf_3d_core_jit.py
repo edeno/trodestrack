@@ -16,7 +16,7 @@ from trodestrack.models.ekf import (
     _extended_kalman_filter_3d_core,
     _extended_kalman_filter_3d_jit,
 )
-from trodestrack.models.filter_common import FilterState, compute_imu_index_arrays
+from trodestrack.models.filter_common import FilterState, ImuSteps, compute_imu_steps
 from trodestrack.models.quaternion import (
     quaternion_from_rotation_vector,
     rotate_vector_body_to_world,
@@ -34,7 +34,7 @@ class EKF3DBenchmarkCase(NamedTuple):
     z_leds: jnp.ndarray
     led_offsets: jnp.ndarray
     initial_state: FilterState
-    imu_index_arrays: jnp.ndarray
+    imu_steps: ImuSteps
 
 
 def make_ekf_3d_benchmark_case(
@@ -103,7 +103,7 @@ def make_ekf_3d_benchmark_case(
         z_leds=z_leds,
         led_offsets=led_offsets,
         initial_state=initial_state,
-        imu_index_arrays=compute_imu_index_arrays(t_imu_np, t_cam_np),
+        imu_steps=compute_imu_steps(t_imu_np, t_cam_np),
     )
 
 
@@ -111,7 +111,6 @@ def _run_core(case: EKF3DBenchmarkCase, U_imu: jnp.ndarray, z_leds: jnp.ndarray)
     return _extended_kalman_filter_3d_core(
         case.config,
         jnp.asarray(True),
-        case.t_imu,
         U_imu,
         case.t_cam,
         z_leds,
@@ -119,7 +118,7 @@ def _run_core(case: EKF3DBenchmarkCase, U_imu: jnp.ndarray, z_leds: jnp.ndarray)
         None,
         None,
         case.initial_state,
-        case.imu_index_arrays,
+        case.imu_steps,
         layout=case.layout,
     )
 
@@ -128,7 +127,6 @@ def _run_core_jit(case: EKF3DBenchmarkCase, U_imu: jnp.ndarray, z_leds: jnp.ndar
     return _extended_kalman_filter_3d_jit(
         case.config,
         jnp.asarray(True),
-        case.t_imu,
         U_imu,
         case.t_cam,
         z_leds,
@@ -136,7 +134,7 @@ def _run_core_jit(case: EKF3DBenchmarkCase, U_imu: jnp.ndarray, z_leds: jnp.ndar
         None,
         None,
         case.initial_state,
-        case.imu_index_arrays,
+        case.imu_steps,
         layout=case.layout,
     )
 

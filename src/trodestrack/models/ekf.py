@@ -52,11 +52,12 @@ from jax import jacfwd, lax, tree_util
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
     FilterState,
+    ImuSteps,
     build_quaternion_transition_jacobian,
     camera_stationary_zupt_gate_2d,
     camera_stationary_zupt_gate_3d,
     chi2_threshold,
-    compute_imu_index_arrays,
+    compute_imu_steps,
     dynamics_function,
     estimate_led_spacing,
     gaussian_log_likelihood_masked,
@@ -223,7 +224,6 @@ EXTENDED_KALMAN_FILTER_3D_DONATE_ARGNUMS: tuple[int, ...] = ()
 def _extended_kalman_filter_impl(
     initial_state: EKFState,
     initial_zupt_context: jnp.ndarray,
-    t_imu_jax: jnp.ndarray,
     U_imu_jax: jnp.ndarray,
     t_cam_jax: jnp.ndarray,
     Z_cam_led1_jax: jnp.ndarray,
@@ -233,8 +233,7 @@ def _extended_kalman_filter_impl(
     event_source_anchors_jax: jnp.ndarray,
     event_source_covariances_jax: jnp.ndarray,
     event_indices_per_frame_jax: jnp.ndarray,
-    imu_index_arrays: jnp.ndarray,
-    dt_imu_mean: jnp.ndarray,
+    imu_steps: ImuSteps,
     *,
     config_for_filter: EKFConfig,
     layout: StateLayout,
@@ -282,18 +281,14 @@ def _extended_kalman_filter_impl(
         frame_has_led = mask_cam_jax[t_idx] & (both_leds | only_led1 | only_led2)
 
         def propagate_from_prev(state_in):
-            imu_indices = imu_index_arrays[t_idx]
+            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
 
-            def propagate_imu(state, imu_idx):
+            def propagate_imu(state, step):
+                imu_idx, dt = step
                 is_valid = imu_idx >= 0
 
                 def do_propagate(s):
                     u = U_imu_jax[imu_idx]
-                    dt = lax.cond(
-                        imu_idx > 0,
-                        lambda: t_imu_jax[imu_idx] - t_imu_jax[imu_idx - 1],
-                        lambda: dt_imu_mean,
-                    )
                     return predict_step(
                         s, u, dt, config_for_filter, frame_has_led, layout=layout
                     )
@@ -303,7 +298,7 @@ def _extended_kalman_filter_impl(
 
                 return lax.cond(is_valid, do_propagate, no_propagate, state), None
 
-            state_out, _ = lax.scan(propagate_imu, state_in, imu_indices)
+            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
             return state_out
 
         def no_propagate(state_in):
@@ -329,9 +324,9 @@ def _extended_kalman_filter_impl(
         )
 
         has_seen_vision_next = has_seen_vision_prev | frame_has_led
-        zupt_imu_indices = imu_index_arrays[t_idx]
+        zupt_imu_indices = imu_steps.sample_index[t_idx]
         zupt_imu_samples = U_imu_jax[jnp.maximum(zupt_imu_indices, 0)]
-        zupt_imu_valid = zupt_imu_indices >= 0
+        zupt_imu_valid = imu_steps.is_measurement[t_idx]
         imu_stationary = imu_stationary_zupt_gate(
             zupt_imu_samples,
             zupt_imu_valid,
@@ -987,9 +982,10 @@ def extended_kalman_filter(
         func_name="extended_kalman_filter",
     )
 
-    t_imu_jax = jnp.array(t_imu)
     U_imu_jax = jnp.array(U_imu)
-    t_cam_jax = jnp.array(t_cam)
+    # Only differences are used; subtract the start in float64 because float32
+    # cannot resolve frame spacing in Unix time.
+    t_cam_jax = jnp.asarray(np.asarray(t_cam, dtype=np.float64) - float(t_cam[0]))
     Z_cam_led1_jax = jnp.array(Z_cam_led1)
     Z_cam_led2_jax = jnp.array(Z_cam_led2)
     mask_cam_jax = jnp.array(mask_cam)
@@ -1053,18 +1049,12 @@ def extended_kalman_filter(
             func_name="extended_kalman_filter",
         )
 
-    # Compute mean IMU timestep for fallback when imu_idx == 0
-    dt_imu_mean = jnp.mean(
-        jnp.diff(t_imu_jax)
-    )  # Keep as JAX scalar for JIT compatibility
-
-    # Precompute IMU index arrays (host-side, using shared utility)
-    imu_index_arrays = compute_imu_index_arrays(t_imu, t_cam)
+    # Host-side, because the number of steps depends on the timestamps
+    imu_steps = compute_imu_steps(t_imu, t_cam)
 
     computation = _extended_kalman_filter_jit(
         initial_state,
         jnp.asarray(initial_zupt_context, dtype=bool),
-        t_imu_jax,
         U_imu_jax,
         t_cam_jax,
         Z_cam_led1_jax,
@@ -1074,8 +1064,7 @@ def extended_kalman_filter(
         event_source_anchors_jax,
         event_source_covariances_jax,
         event_indices_per_frame_jax,
-        imu_index_arrays,
-        dt_imu_mean,
+        imu_steps,
         config_for_filter=config_for_filter,
         layout=layout,
         max_events_per_frame=max_events_per_frame,
@@ -1132,9 +1121,8 @@ def extended_kalman_filter_3d(
     )
 
     # Reject non-finite / non-monotonic timestamps before any filtering,
-    # for the same reason as the 2D path: dt derivation feeds compute_-
-    # imu_index_arrays and IMU pre-integration and silently propagates
-    # NaN / negative dt otherwise.
+    # for the same reason as the 2D path: dt derivation in
+    # compute_imu_steps silently propagates NaN / negative dt otherwise.
     validate_timestamps(
         t_imu, name="t_imu", func_name="extended_kalman_filter_3d", min_size=2
     )
@@ -1155,9 +1143,10 @@ def extended_kalman_filter_3d(
 
     config_for_filter = ekf_config
 
-    t_imu_jax = jnp.asarray(t_imu)
     U_imu_jax = jnp.asarray(U_imu)
-    t_cam_jax = jnp.asarray(t_cam)
+    # Only differences are used; subtract the start in float64 because float32
+    # cannot resolve frame spacing in Unix time.
+    t_cam_jax = jnp.asarray(np.asarray(t_cam, dtype=np.float64) - float(t_cam[0]))
     Z_cam_leds_jax = jnp.asarray(Z_cam_leds)
     led_offsets_body_jax = jnp.asarray(led_offsets_body)
     mask_cam_leds_jax = (
@@ -1182,11 +1171,10 @@ def extended_kalman_filter_3d(
 
     # Uses NumPy interval construction, so keep it outside the traceable core.
     # The padded result has static shape for the nested IMU ``lax.scan``.
-    imu_index_arrays = compute_imu_index_arrays(t_imu, t_cam)
+    imu_steps = compute_imu_steps(t_imu, t_cam)
     computation = _extended_kalman_filter_3d_jit(
         config_for_filter,
         jnp.asarray(initial_zupt_context, dtype=bool),
-        t_imu_jax,
         U_imu_jax,
         t_cam_jax,
         Z_cam_leds_jax,
@@ -1194,7 +1182,7 @@ def extended_kalman_filter_3d(
         mask_cam_leds_jax,
         conf_cam_jax,
         initial_state,
-        imu_index_arrays,
+        imu_steps,
         layout=layout,
     )
 
@@ -1211,7 +1199,6 @@ def extended_kalman_filter_3d(
 def _extended_kalman_filter_3d_core(
     config_for_filter: EKFConfig,
     initial_zupt_context: jnp.ndarray,
-    t_imu_jax: jnp.ndarray,
     U_imu_jax: jnp.ndarray,
     t_cam_jax: jnp.ndarray,
     Z_cam_leds_jax: jnp.ndarray,
@@ -1219,7 +1206,7 @@ def _extended_kalman_filter_3d_core(
     mask_cam_leds_jax: jnp.ndarray | None,
     conf_cam_jax: jnp.ndarray | None,
     initial_state: EKFState,
-    imu_index_arrays: jnp.ndarray,
+    imu_steps: ImuSteps,
     *,
     layout: StateLayout,
 ) -> EKF3DComputationResult:
@@ -1238,7 +1225,6 @@ def _extended_kalman_filter_3d_core(
         mask_leds_all=mask_cam_leds_jax,
         conf_all=conf_cam_jax,
     )
-    dt_imu_mean = jnp.mean(jnp.diff(t_imu_jax))
     chi2_thresholds = _chi2_threshold_table(
         camera_model.meas_dim,
         config_for_filter.mahalanobis_threshold_prob,
@@ -1257,15 +1243,14 @@ def _extended_kalman_filter_3d_core(
         has_seen_vision_next = has_seen_vision_prev | has_vision
 
         def propagate_from_prev(state_in: EKFState) -> EKFState:
-            imu_indices = imu_index_arrays[t_idx]
+            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
 
-            def propagate_imu(state_imu: EKFState, imu_idx: jnp.ndarray):
+            def propagate_imu(
+                state_imu: EKFState, step: tuple[jnp.ndarray, jnp.ndarray]
+            ):
+                imu_idx, dt = step
+
                 def do_propagate(state_valid: EKFState) -> EKFState:
-                    dt = lax.cond(
-                        imu_idx > 0,
-                        lambda: t_imu_jax[imu_idx] - t_imu_jax[imu_idx - 1],
-                        lambda: dt_imu_mean,
-                    )
                     return predict_step(
                         state_valid,
                         U_imu_jax[imu_idx],
@@ -1283,7 +1268,7 @@ def _extended_kalman_filter_3d_core(
                 )
                 return state_out, None
 
-            state_out, _ = lax.scan(propagate_imu, state_in, imu_indices)
+            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
             return state_out
 
         state_pred = lax.cond(
@@ -1303,9 +1288,9 @@ def _extended_kalman_filter_3d_core(
             config_for_filter,
             chi2_thresholds,
         )
-        zupt_imu_indices = imu_index_arrays[t_idx]
+        zupt_imu_indices = imu_steps.sample_index[t_idx]
         zupt_imu_samples = U_imu_jax[jnp.maximum(zupt_imu_indices, 0)]
-        zupt_imu_valid = zupt_imu_indices >= 0
+        zupt_imu_valid = imu_steps.is_measurement[t_idx]
         imu_stationary = imu_stationary_zupt_gate(
             zupt_imu_samples,
             zupt_imu_valid,

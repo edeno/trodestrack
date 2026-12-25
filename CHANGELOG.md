@@ -10,9 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **LED identity correction** (`led_identity.mode: auto`) no longer reverses correctly labelled sessions. One wrong decision after a reflection or a short LED loss used to swap front and back for the rest of the session, and clean sessions could be reversed entirely by rounding error. Labels now depart from the tracker's own only when that is worth `led_identity.swap_cost_per_s` (new, default 0.3) for each second it lasts; frames with implausible LED spacing are ignored as evidence; larger turns are allowed across longer gaps; and `gyro_weight` compares against the gyro integrated over the gap rather than one sample at its midpoint. Swaps lasting more than about 20 seconds may now be left alone; lower `swap_cost_per_s` to correct them.
+- **Missing IMU samples** no longer stop the clock. Frames without IMU samples used to be predicted with zero elapsed time, so a gap, a late start, or an early end in the IMU stream froze the estimate while its claimed uncertainty stayed at about 1 mm, even with the camera working and even in `vision_only` mode. The EKF (2D and 3D), UKF, and both smoothers now split time at IMU samples and camera frames, so each frame's steps always add up to the frame interval. Results with complete IMU data change by well under a millimetre in typical frames.
+- **Unix timestamps** passed directly to the filters no longer produce NaN output. Sample and frame spacing are computed in float64.
 
 ### Changed
 
+- `models.filter_common.compute_imu_index_arrays` is replaced by `compute_imu_steps`, which returns the sample, duration, and measured/held flag of every prediction step.
 - The SpikeGadgets/Trodes example and the README and quickstart templates now use `led_identity.mode: none`, because Trodes' colour-tracked labels rarely swap.
 
 ## [0.3.0] - 2026-05-22
