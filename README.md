@@ -120,6 +120,8 @@ inputs:
   position_file: path/to/position.parquet
 camera:
   meters_per_pixel: 0.0022
+imu:
+  gyro_scale_dps_per_lsb: 0.070  # depends on the headstage; newer modular ones need 0.0153
 filter:
   state_mode: 2d_cam_6dof_imu_orientation
   enable_experimental_accel_translation: false
@@ -144,11 +146,11 @@ See [`examples/session_spikegadgets_trodes.yaml`](examples/session_spikegadgets_
 
 ### IMU mounting and scale
 
-Sensor scales depend on the headstage, and a wrong one is refused with the value the recording needs:
+Sensor scales depend on the headstage. The gyro scale has no default: a session that uses the gyro stops until you set it, and prints a rough estimate from the recording to show which row applies. A wrong scale is refused in the same way, except that a recording with too little turning cannot reveal a wrong gyro scale.
 
 | Headstage | `imu.gyro_scale_dps_per_lsb` | `imu.accel_scale_g_per_lsb` |
 |---|---|---|
-| Older 128-channel, HH256, Neuropixels | 0.070 (default) | 0.000061 (default) |
+| Older 128-channel, HH256, Neuropixels | 0.070 | 0.000061 (default) |
 | Newer modular stacking | 0.0153 | 0.000061 |
 | Older firmware (before version 3) | 0.070 | 0.00390625 |
 

@@ -85,8 +85,10 @@ class IMUConfig(BaseModel):
     #
     # The gyro scale depends on the headstage: 0.070 on the older 128-channel,
     # HH256, and Neuropixels headstages, 0.0153 on the newer modular stacking
-    # headstages. Older firmware records acceleration at 1/256 g per count.
-    gyro_scale_dps_per_lsb: float = Field(default=0.070, gt=0.0)
+    # headstages. It has no default because a wrong value cannot always be
+    # detected from the recording; sessions that use the gyro must set it.
+    # Older firmware records acceleration at 1/256 g per count.
+    gyro_scale_dps_per_lsb: float | None = Field(default=None, gt=0.0)
     accel_scale_g_per_lsb: float = Field(default=0.000061, gt=0.0)
     gravity_mps2: float = Field(default=9.80665, gt=0.0)
 

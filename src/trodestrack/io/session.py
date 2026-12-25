@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from trodestrack.config.schemas import EventLocationSource, SessionConfig
+from trodestrack.config.schemas import EventLocationSource, IMUConfig, SessionConfig
 from trodestrack.io.led_identity import resolve_led_identity
 from trodestrack.io.ttl_events import (
     EDGE_NAME_TO_INT,
@@ -20,6 +20,7 @@ from trodestrack.models.ekf import EKFConfig, EKFResult, extended_kalman_filter
 from trodestrack.models.state_layout import get_layout
 from trodestrack.qa.imu_calibration import (
     ImuCalibrationReport,
+    finite_dual_led_mask,
     format_imu_calibration_report,
     run_imu_calibration_diagnostics,
 )
@@ -30,6 +31,10 @@ from trodestrack.qa.imu_mounting import (
 )
 
 DEG_TO_RAD = np.pi / 180.0
+_KNOWN_GYRO_SCALES = (
+    "0.070 for older 128-channel, HH256, and Neuropixels headstages, 0.0153 for "
+    "newer modular stacking headstages"
+)
 
 
 @dataclass(frozen=True)
@@ -357,9 +362,17 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
     _validate_time_vector(t_imu, "IMU timestamps after preprocessing")
     _validate_time_vector(t_cam, "camera timestamps")
 
-    U_full = _convert_imu_to_si(imu_unique, config)
-    U_filter = _project_imu_for_filter(U_full, config.filter.state_mode)
     led1, led2, conf_cam = _load_leds(pos_df, config)
+    U_full: np.ndarray | None = None
+    if config.imu.gyro_scale_dps_per_lsb is not None:
+        U_full = _convert_imu_to_si(config.imu, imu_unique)
+        U_filter = _project_imu_for_filter(U_full, config.filter.state_mode)
+    elif _uses_gyro(config):
+        raise ValueError(
+            _missing_gyro_scale_message(imu_unique, config, t_imu, t_cam, led1, led2)
+        )
+    else:
+        U_filter = np.zeros((len(imu_unique), 3))
     # ``mask_cam`` advertises "frame is usable" to the EKF, which
     # supports partial single-LED updates (see
     # ``test_ekf_partial_observations.py``). Requiring *both* LEDs
@@ -385,6 +398,8 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
             "led_distance_m": float(led_distance),
         }
     }
+    if U_full is None and config.imu.run_calibration:
+        diagnostics["imu_calibration_skipped"] = "imu.gyro_scale_dps_per_lsb is not set"
 
     return PreparedSession(
         t_imu=t_imu,
@@ -397,7 +412,7 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
         led_distance=led_distance,
         diagnostics=diagnostics,
         config=config,
-        gyro_z_for_led_identity=U_full[:, 2],
+        gyro_z_for_led_identity=None if U_full is None else U_full[:, 2],
         U_imu_for_calibration=U_full,
     )
 
@@ -607,13 +622,13 @@ def _validate_time_vector(t: np.ndarray, name: str) -> None:
         )
 
 
-def _convert_imu_to_si(imu_df: pd.DataFrame, config: SessionConfig) -> np.ndarray:
+def _convert_imu_to_si(imu: IMUConfig, imu_df: pd.DataFrame) -> np.ndarray:
     """Convert raw counts to rad/s and m/s² in the body frame.
 
     Returns ``(n_imu, 6)`` as gyro xyz then accel xyz, or ``(n_imu, 3)`` as
     gyro z, accel x, accel y for ``imu.mode: 2d``.
     """
-    imu = config.imu
+    assert imu.gyro_scale_dps_per_lsb is not None  # checked by the loader
     gyro_scale = imu.gyro_scale_dps_per_lsb * DEG_TO_RAD
     accel_scale = imu.accel_scale_g_per_lsb * imu.gravity_mps2
 
@@ -634,6 +649,52 @@ def _convert_imu_to_si(imu_df: pd.DataFrame, config: SessionConfig) -> np.ndarra
     if imu.mode == "2d":
         return np.column_stack([gyro[:, 2], accel[:, :2]])
     return np.column_stack([gyro, accel])
+
+
+def _missing_gyro_scale_message(
+    imu_df: pd.DataFrame,
+    config: SessionConfig,
+    t_imu: np.ndarray,
+    t_cam: np.ndarray,
+    led1: np.ndarray,
+    led2: np.ndarray,
+) -> str:
+    """Explain how to set the gyro scale, with this recording's own estimate."""
+
+    # Between the known scales, so either is well inside the estimator's range.
+    trial_scale = 0.035
+    ratio = float("nan")
+    if np.count_nonzero(finite_dual_led_mask(led1, led2)) >= 2:
+        trial = config.imu.model_copy(
+            update={"gyro_scale_dps_per_lsb": trial_scale, "mode": "3d"}
+        )
+        U_trial = _convert_imu_to_si(trial, imu_df)
+        assert config.filter.imu_gravity_body is not None  # set for Trodes sessions
+        ratio = estimate_imu_mounting(
+            t_imu=t_imu,
+            gyro_xyz=U_trial[:, :3],
+            accel_xyz=U_trial[:, 3:6],
+            t_cam=t_cam,
+            led1=led1,
+            led2=led2,
+            gravity_body=config.filter.imu_gravity_body,
+        ).gyro_scale_ratio
+    message = (
+        "imu.gyro_scale_dps_per_lsb is not set. It depends on the headstage: "
+        f"{_KNOWN_GYRO_SCALES}. To run without the gyro, use "
+        "filter.state_mode: vision_only and led_identity.gyro_weight: 0. "
+    )
+    if np.isnan(ratio):
+        return message + (
+            "The gyro and LED turns could not be matched, usually because there "
+            "is too little turning with both LEDs visible, so the scale cannot "
+            "be estimated from this recording."
+        )
+    return message + (
+        "Comparing gyro and LED turns gives roughly "
+        f"{trial_scale * abs(ratio):.2g} for this recording, which should tell "
+        "you which headstage it is; set that headstage's value, not the estimate."
+    )
 
 
 def _project_imu_for_filter(U_full: np.ndarray, state_mode: str) -> np.ndarray:
@@ -798,11 +859,13 @@ def _validate_mounting_for_fusion(
             "of flipping single axes."
         )
     if scale_is_wrong(gyro_ratio) and not np.isnan(gyro_ratio):
+        assert imu.gyro_scale_dps_per_lsb is not None  # converted the gyro
         suggested = imu.gyro_scale_dps_per_lsb * gyro_ratio
         raise ValueError(
             "LED turns are "
             f"{gyro_ratio:.3g} times the gyro turns. The gyro scale depends on "
-            "the headstage; this recording needs about\n"
+            f"the headstage: {_KNOWN_GYRO_SCALES}. Set the one closest to this "
+            "recording's estimate, or the estimate itself if neither is close:\n"
             f"  imu.gyro_scale_dps_per_lsb: {suggested:.3g}"
         )
 
@@ -861,6 +924,15 @@ def _uses_imu(state_mode: str) -> bool:
         "2d_cam_3d_imu",
         "2d_cam_6dof_imu_orientation",
     }
+
+
+def _uses_gyro(config: SessionConfig) -> bool:
+    """Return whether the filter or the LED identity correction reads the gyro."""
+
+    led_identity = config.led_identity
+    return _uses_imu(config.filter.state_mode) or (
+        led_identity.mode == "auto" and led_identity.gyro_weight > 0.0
+    )
 
 
 def uses_imu_fusion(config: SessionConfig) -> bool:

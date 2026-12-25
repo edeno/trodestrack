@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `imu.gyro_scale_dps_per_lsb` now defaults to 0.070, the scale measured on older SpikeGadgets headstages, instead of 0.061. Set 0.0153 for newer modular stacking headstages.
+- **Breaking:** `imu.gyro_scale_dps_per_lsb` no longer has a default (it was 0.061) and must be set for SpikeGadgets/Trodes sessions that use the gyro: IMU-fused modes, and `led_identity.mode: auto` with a nonzero `gyro_weight`. Use 0.070 for older 128-channel, HH256, and Neuropixels headstages, and 0.0153 for newer modular stacking headstages. A session without it stops and prints a rough estimate from the recording that shows which value applies. `vision_only` sessions still load without it, but skip IMU calibration.
 - Accelerometer-driven translation is now checked against the sensor's estimated forward direction instead of per-axis correlations that ignored sign and axis. `imu.calibration_min_accel_axis_correlation_for_translation` applies to that estimate and defaults to 0.3 instead of 0.5.
 - `models.filter_common.compute_imu_index_arrays` is replaced by `compute_imu_steps`, which returns the sample, duration, and measured/held flag of every prediction step.
 - The SpikeGadgets/Trodes example and the README and quickstart templates now use `led_identity.mode: none`, because Trodes' colour-tracked labels rarely swap.

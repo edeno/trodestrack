@@ -65,6 +65,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01
@@ -121,6 +122,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01
@@ -246,6 +248,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 filter:
   state_mode: vision_only
@@ -1202,6 +1205,8 @@ inputs:
   format: spikegadgets_trodes
   imu_file: data/imu.parquet
   position_file: data/position.parquet
+imu:
+  gyro_scale_dps_per_lsb: 0.070
 camera:
   meters_per_pixel: 1.0
 filter:
@@ -1403,6 +1408,7 @@ inputs:
   imu_file: data/imu.parquet
   position_file: data/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01

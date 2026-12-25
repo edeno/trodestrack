@@ -199,8 +199,12 @@ def _write_session(
     imu: dict[str, object] | None = None,
     state_mode: str = "2d_cam_6dof_imu_orientation",
     enable_accel_translation: bool = False,
+    led_identity: dict[str, object] | None = None,
 ) -> SessionConfig:
-    """Write raw-count parquets as a headstage with this mounting records them."""
+    """Write raw-count parquets as a headstage with this mounting records them.
+
+    ``imu`` overrides the configured IMU settings; ``None`` values are left out.
+    """
 
     gyro = _to_sensor(recording.gyro_body, sensor_to_body)
     accel = _to_sensor(recording.accel_body, sensor_to_body)
@@ -219,6 +223,11 @@ def _write_session(
         time=recording.t_cam
     ).to_parquet(directory / "position.parquet")
 
+    imu_settings = {
+        "sample_hold_strategy": "none",
+        "gyro_scale_dps_per_lsb": GYRO_DPS_PER_LSB,
+        **(imu or {}),
+    }
     config = {
         "inputs": {
             "format": "spikegadgets_trodes",
@@ -226,7 +235,8 @@ def _write_session(
             "position_file": "position.parquet",
         },
         "camera": {"meters_per_pixel": METERS_PER_PIXEL},
-        "imu": {"sample_hold_strategy": "none", **(imu or {})},
+        "imu": {k: v for k, v in imu_settings.items() if v is not None},
+        "led_identity": led_identity or {},
         "filter": {
             "state_mode": state_mode,
             "enable_experimental_accel_translation": enable_accel_translation,
@@ -299,8 +309,93 @@ def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
     error = _calibration_error(config)
 
     assert error is not None
+    assert "0.0153 for newer modular stacking headstages" in error
     suggested = float(error.rpartition("imu.gyro_scale_dps_per_lsb: ")[2])
     assert suggested == pytest.approx(0.0153, rel=0.05)
+
+
+@pytest.mark.parametrize("headstage_scale", [0.070, 0.0153])
+@pytest.mark.parametrize(
+    "imu",
+    [{}, {"run_calibration": False}, {"mode": "2d"}],
+    ids=["calibrated", "uncalibrated", "2d"],
+)
+def test_missing_gyro_scale_is_refused_with_a_rough_estimate(
+    tmp_path: Path, headstage_scale: float, imu: dict[str, object]
+) -> None:
+    config = _write_session(
+        tmp_path,
+        _recording(),
+        MOUNTINGS["sideways_tilted"],
+        gyro_dps_per_lsb=headstage_scale,
+        imu={"gyro_scale_dps_per_lsb": None, **imu},
+        state_mode="2d_full",
+    )
+
+    with pytest.raises(ValueError, match="gyro_scale_dps_per_lsb is not set") as error:
+        load_session(config)
+
+    message = str(error.value)
+    assert "0.070" in message
+    assert "0.0153" in message
+    # The estimate picks the headstage; it is not precise enough to paste.
+    assert "imu.gyro_scale_dps_per_lsb: " not in message
+    estimate = float(message.partition("roughly ")[2].split()[0])
+    assert estimate == pytest.approx(headstage_scale, rel=0.05)
+
+
+@pytest.mark.parametrize("hide_leds", [False, True], ids=["no_turns", "no_led_pairs"])
+def test_missing_gyro_scale_is_refused_when_it_cannot_be_estimated(
+    tmp_path: Path, hide_leds: bool
+) -> None:
+    recording = _recording(turning=0.0)
+    config = _write_session(
+        tmp_path,
+        recording,
+        np.eye(3),
+        imu={"gyro_scale_dps_per_lsb": None},
+        led_visible=np.zeros(recording.t_cam.size, bool) if hide_leds else None,
+    )
+    config.filter.led_distance = 0.04
+
+    with pytest.raises(ValueError, match="gyro_scale_dps_per_lsb is not set") as error:
+        load_session(config)
+
+    message = str(error.value)
+    assert "0.070" in message
+    assert "0.0153" in message
+    assert "nan" not in message
+    assert "too little turning" in message
+
+
+def test_vision_only_does_not_need_the_gyro_scale(tmp_path: Path) -> None:
+    config = _write_session(
+        tmp_path,
+        _recording(duration_s=60.0),
+        np.eye(3),
+        imu={"gyro_scale_dps_per_lsb": None},
+        state_mode="vision_only",
+        led_identity={"mode": "auto", "gyro_weight": 0.0},
+    )
+
+    session = load_session(config)
+
+    assert np.all(session.U_imu == 0.0)
+    assert "gyro_scale_dps_per_lsb" in session.diagnostics["imu_calibration_skipped"]
+
+
+def test_gyro_weighted_led_identity_needs_the_gyro_scale(tmp_path: Path) -> None:
+    config = _write_session(
+        tmp_path,
+        _recording(duration_s=60.0),
+        np.eye(3),
+        imu={"gyro_scale_dps_per_lsb": None},
+        state_mode="vision_only",
+        led_identity={"mode": "auto", "gyro_weight": 1.0},
+    )
+
+    with pytest.raises(ValueError, match="gyro_scale_dps_per_lsb is not set"):
+        load_session(config)
 
 
 def test_wrong_accel_scale_is_refused(tmp_path: Path) -> None:

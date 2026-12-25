@@ -85,6 +85,7 @@ inputs:
   imu_file: {data_dir.name}/imu.parquet
   position_file: {data_dir.name}/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01
@@ -510,6 +511,7 @@ inputs:
   imu_file: {data_dir.name}/imu.parquet
   position_file: {data_dir.name}/position.parquet
 imu:
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: false
 camera:
   meters_per_pixel: 0.01
@@ -596,7 +598,7 @@ def test_config_bad_imu_calibration_fails_with_diagnostics(
 
     config_path = _write_arthur_config(tmp_path, safety_max_speed_mps=3.0)
     config_path.write_text(
-        config_path.read_text().replace("imu:\n  run_calibration: false\n", "")
+        config_path.read_text().replace("  run_calibration: false\n", "")
     )
 
     with (
@@ -608,5 +610,6 @@ def test_config_bad_imu_calibration_fails_with_diagnostics(
     assert exc_info.value.code == 1
     stderr = capsys.readouterr().err
     assert "Error:" in stderr
+    assert "gyro_scale_dps_per_lsb is not set" not in stderr
     output_dir = tmp_path / "out_unsafe"
     assert not (output_dir / "filtered_means.txt").exists()

@@ -26,6 +26,8 @@ camera:
 
 imu:
   mode: 3d
+  # Older headstages; newer modular stacking headstages need 0.0153.
+  gyro_scale_dps_per_lsb: 0.070
   run_calibration: true
 
 filter:

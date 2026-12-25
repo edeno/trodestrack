@@ -67,6 +67,8 @@ inputs:
   position_file: path/to/position.parquet
 camera:
   meters_per_pixel: 0.0022
+imu:
+  gyro_scale_dps_per_lsb: 0.070  # depends on the headstage; newer modular ones need 0.0153
 filter:
   state_mode: 2d_cam_6dof_imu_orientation
   enable_experimental_accel_translation: false
