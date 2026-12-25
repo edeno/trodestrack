@@ -23,9 +23,9 @@ def ekf_projected_update(
     innovation: jnp.ndarray,
     jacobian_H: jnp.ndarray,
     R_diag: jnp.ndarray,
-    both_leds: bool,
-    only_led1: bool,
-    only_led2: bool,
+    both_leds: bool | jnp.ndarray,
+    only_led1: bool | jnp.ndarray,
+    only_led2: bool | jnp.ndarray,
 ) -> tuple[FilterState, jnp.ndarray, jnp.ndarray]:
     """EKF measurement update with 4D→2D projection for single-LED observations.
 
@@ -45,11 +45,11 @@ def ekf_projected_update(
     R_diag : jnp.ndarray
         Diagonal entries of measurement noise covariance (4,) in m^2.
         May be confidence-scaled per dimension.
-    both_leds : bool
+    both_leds : bool | jnp.ndarray
         True if both LEDs valid (4D update path).
-    only_led1 : bool
+    only_led1 : bool | jnp.ndarray
         True if only LED1 valid (2D update via projection).
-    only_led2 : bool
+    only_led2 : bool | jnp.ndarray
         True if only LED2 valid (2D update via projection).
 
     Returns
@@ -174,9 +174,9 @@ def ukf_projected_update(
     innovation: jnp.ndarray,
     S: jnp.ndarray,
     P_cross: jnp.ndarray,
-    both_leds: bool,
-    only_led1: bool,
-    only_led2: bool,
+    both_leds: bool | jnp.ndarray,
+    only_led1: bool | jnp.ndarray,
+    only_led2: bool | jnp.ndarray,
 ) -> tuple[FilterState, jnp.ndarray, jnp.ndarray]:
     """UKF measurement update with 4D→2D projection for single-LED observations.
 
@@ -196,11 +196,11 @@ def ukf_projected_update(
     P_cross : jnp.ndarray
         Cross-covariance between state and measurements (n, 4).
         Computed as Σ w_cov[i] * (state_dev[i] ⊗ meas_dev[i]).
-    both_leds : bool
+    both_leds : bool | jnp.ndarray
         True if both LEDs valid (4D update path).
-    only_led1 : bool
+    only_led1 : bool | jnp.ndarray
         True if only LED1 valid (2D update via projection).
-    only_led2 : bool
+    only_led2 : bool | jnp.ndarray
         True if only LED2 valid (2D update via projection).
 
     Returns

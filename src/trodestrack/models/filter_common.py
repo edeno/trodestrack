@@ -78,7 +78,10 @@ class FilterCoreConfig:
         Probability mass for χ² threshold (e.g., 0.997 ≈ 3σ).
 
     use_heading_measurement : bool
-        Enable heading pseudo-measurement from LED geometry.
+        If True, an LED pair is used as its center, with noise from
+        ``measurement_noise_pos``, and its heading, with noise
+        ``measurement_noise_heading``. If False, it is used as two positions,
+        which carry the heading only through ``measurement_noise_pos``.
     led_distance_tolerance : float
         Relative tolerance for observed LED spacing vs expected (fraction).
     adaptive_heading_noise : bool
@@ -1343,13 +1346,13 @@ def gravity_compensate(accel_world: jnp.ndarray, g: float = 9.81) -> jnp.ndarray
     return accel_world - gravity_vector
 
 
-def chi2_threshold(dof: int, prob: float) -> jnp.ndarray:
+def chi2_threshold(dof: int | jnp.ndarray, prob: float) -> jnp.ndarray:
     """Closed-form χ² thresholds for common degrees of freedom.
 
     Parameters
     ----------
-    dof : int
-        Degrees of freedom, {2, 4} for single-LED vs dual-LED measurements.
+    dof : int | jnp.ndarray
+        Degrees of freedom, one of {1, 2, 4}.
     prob : float
         Probability mass for threshold, one of {0.95, 0.975, 0.99, 0.997}.
 
@@ -1361,10 +1364,22 @@ def chi2_threshold(dof: int, prob: float) -> jnp.ndarray:
     Notes
     -----
     Values match ``scipy.stats.chi2.ppf(prob, dof)`` for the listed pairs.
-    - dof=2: Mahalanobis distance² for single LED (x, y)
+    - dof=1: Mahalanobis distance² for heading
+    - dof=2: Mahalanobis distance² for single LED or LED center (x, y)
     - dof=4: Mahalanobis distance² for dual LEDs (x1, y1, x2, y2)
     """
-    # Thresholds for dof=2 (single LED)
+    # Thresholds for dof=1 (heading)
+    threshold_1 = lax.select(
+        jnp.abs(prob - 0.997) < 0.001,
+        8.807,
+        lax.select(
+            jnp.abs(prob - 0.99) < 0.001,
+            6.635,
+            lax.select(jnp.abs(prob - 0.975) < 0.001, 5.024, 3.841),
+        ),
+    )
+
+    # Thresholds for dof=2 (single LED or LED center)
     threshold_2 = lax.select(
         jnp.abs(prob - 0.997) < 0.001,
         11.618,  # 99.7% (3σ) - very tight gate
@@ -1394,7 +1409,9 @@ def chi2_threshold(dof: int, prob: float) -> jnp.ndarray:
         ),
     )
 
-    return lax.select(dof == 2, threshold_2, threshold_4)
+    return lax.select(
+        dof == 1, threshold_1, lax.select(dof == 2, threshold_2, threshold_4)
+    )
 
 
 def dynamics_function(
@@ -1841,12 +1858,59 @@ def make_led_selector(only_led1: bool | Array, only_led2: bool | Array) -> Array
     return lax.select(only_led1, M_led1, M_led2)
 
 
+class FrameRejection(NamedTuple):
+    """What the Mahalanobis gate rejected in a camera frame.
+
+    Attributes
+    ----------
+    camera : jnp.ndarray
+        The LED positions, and with them the heading.
+    heading : jnp.ndarray
+        The heading alone, while the LED center was accepted.
+    """
+
+    camera: jnp.ndarray
+    heading: jnp.ndarray
+
+
+def led_center_transform(R_diag: Array) -> tuple[Array, Array]:
+    """Replace LED1's slot in the camera measurement with the LED center.
+
+    The center is weighted by precision, which makes its noise independent of
+    the separation between the LEDs. The heading can then be updated from the
+    separation without using any of the same information twice.
+
+    Parameters
+    ----------
+    R_diag : Array
+        Noise variances ``(4,)`` of ``[x1, y1, x2, y2]`` (m²).
+
+    Returns
+    -------
+    transform : Array
+        Matrix ``(4, 4)`` taking ``[x1, y1, x2, y2]`` to
+        ``[x_center, y_center, x2, y2]``.
+    R_transformed : Array
+        Variances ``(4,)`` of the transformed measurement. The last two entries
+        belong to LED2 alone, which must not be used together with the center.
+    """
+    precision1, precision2 = 1.0 / R_diag[:2], 1.0 / R_diag[2:]
+    center_var = 1.0 / (precision1 + precision2)
+    transform = jnp.block(
+        [
+            [jnp.diag(precision1 * center_var), jnp.diag(precision2 * center_var)],
+            [jnp.zeros((2, 2)), jnp.eye(2)],
+        ]
+    ).astype(R_diag.dtype)
+    return transform, jnp.concatenate([center_var, R_diag[2:]])
+
+
 def apply_lifted_inverse(
     S4: jnp.ndarray,
     w4: jnp.ndarray,
-    both_leds: bool,
-    only_led1: bool,
-    only_led2: bool,
+    both_leds: bool | Array,
+    only_led1: bool | Array,
+    only_led2: bool | Array,
 ) -> jnp.ndarray:
     """Apply effective inverse in active subspace then lift to 4D.
 
@@ -1856,11 +1920,11 @@ def apply_lifted_inverse(
         Innovation covariance in full space (4, 4).
     w4 : jnp.ndarray
         Vector to multiply (4,).
-    both_leds : bool
+    both_leds : bool | Array
         True if both LEDs are valid (4D update).
-    only_led1 : bool
+    only_led1 : bool | Array
         True if only LED1 is valid (2D update).
-    only_led2 : bool
+    only_led2 : bool | Array
         True if only LED2 is valid (2D update).
 
     Returns
@@ -2469,9 +2533,9 @@ def gaussian_log_likelihood_masked(
 def compute_nis_and_loglik(
     innov4: jnp.ndarray,
     S4: jnp.ndarray,
-    both_leds: bool,
-    only_led1: bool,
-    only_led2: bool,
+    both_leds: bool | Array,
+    only_led1: bool | Array,
+    only_led2: bool | Array,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Exact NIS and log-likelihood in active measurement subspace.
 
@@ -2481,11 +2545,11 @@ def compute_nis_and_loglik(
         Innovation in 4D measurement space (4,) [x1,y1,x2,y2] (m).
     S4 : jnp.ndarray
         Innovation covariance in 4D (4, 4) (m^2).
-    both_leds : bool
+    both_leds : bool | Array
         True if both LEDs valid → 4D.
-    only_led1 : bool
+    only_led1 : bool | Array
         True if only LED1 valid → 2D.
-    only_led2 : bool
+    only_led2 : bool | Array
         True if only LED2 valid → 2D.
 
     Returns

@@ -26,6 +26,7 @@ from jax import jacfwd
 
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
+    confidence_to_R_diagonal,
     prepare_heading_measurement,
     state_yaw,
     wrap_angle,
@@ -51,6 +52,9 @@ class HeadingPseudoModel:
         LED1 positions (T, 2) [x, y] in meters. Use NaN for invalid frames.
     z_led2_all : jnp.ndarray
         LED2 positions (T, 2) [x, y] in meters. Use NaN for invalid frames.
+    conf_all : jnp.ndarray | None, default None
+        Confidence scores (T, 4) [x1, y1, x2, y2] in [0, 1]. Heading noise grows
+        with the mean of their inverses, as the noise of the LED separation does.
 
     Attributes
     ----------
@@ -118,6 +122,7 @@ class HeadingPseudoModel:
         layout: StateLayout,
         z_led1_all: jnp.ndarray,
         z_led2_all: jnp.ndarray,
+        conf_all: jnp.ndarray | None = None,
     ) -> None:
         """Initialize heading pseudo-measurement model with preallocated arrays.
 
@@ -136,6 +141,8 @@ class HeadingPseudoModel:
             LED1 positions (T, 2) [x, y] in meters.
         z_led2_all : jnp.ndarray
             LED2 positions (T, 2) [x, y] in meters.
+        conf_all : jnp.ndarray | None
+            Confidence scores (T, 4) or None for uniform confidence.
         """
         # Shape gate: ``meas_cov`` / ``use_measurement`` / ``innovation``
         # index the frame arrays by ``frame_idx``. JAX silently clamps
@@ -162,6 +169,7 @@ class HeadingPseudoModel:
         # Preallocated arrays (JAX-traceable)
         self.z_led1_all = z_led1_all
         self.z_led2_all = z_led2_all
+        self.conf_all = conf_all
 
     @property
     def meas_dim(self) -> int:
@@ -233,6 +241,7 @@ class HeadingPseudoModel:
         - Valid observations: R ≈ 0.05² (small, enables update)
         - Invalid observations: R = 1e6 (large, gates update)
         - Adaptive scaling: R *= (expected/observed)² if enabled
+        - Confidence scaling: R *= mean(1 / confidence)
         - Computed on-demand from LED arrays via prepare_heading_measurement()
         """
         z_led1 = self.z_led1_all[frame_idx]
@@ -240,6 +249,11 @@ class HeadingPseudoModel:
 
         # Compute heading measurement on-demand
         _, R_heading, _ = prepare_heading_measurement(z_led1, z_led2, self.config)
+        if self.conf_all is not None:
+            noise_scale = confidence_to_R_diagonal(
+                self.conf_all[frame_idx], base=1.0, size=4
+            )
+            R_heading = R_heading * jnp.mean(noise_scale)
 
         return jnp.array([[R_heading]])
 

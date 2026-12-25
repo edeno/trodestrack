@@ -193,6 +193,12 @@ Controls how much the filter trusts the camera observations.
     measurement_noise_heading: float = 0.05**2  # (~3°)² = 2.5e-3
 ```
 
+An LED pair is used as two separate measurements: its center, with noise from
+`measurement_noise_pos`, and its heading, with noise from
+`measurement_noise_heading`. The heading noise is therefore not affected by
+`measurement_noise_pos`. For two LEDs `d` meters apart whose positions are each off
+by `s` meters, the heading variance is about `2 * s**2 / d**2`.
+
 **When to adjust:**
 - **Increase R** if camera tracking is noisy (jittery LED detections)
 - **Decrease R** if camera tracking is very precise (controlled lab setup)
@@ -440,6 +446,10 @@ near reflection bursts. For dense reflection artifacts, prefer
 upstream cleaning (DLC re-tracking or a dedicated reflection mask)
 over gating, or raise ``measurement_noise_pos`` instead of
 hard-rejecting.
+
+**What is judged:** The LED center is judged first. If it is rejected, nothing from
+that frame is used. Otherwise the heading is judged on its own, so swapped labels
+cost a frame its heading but not its position.
 
 **Configuration:**
 

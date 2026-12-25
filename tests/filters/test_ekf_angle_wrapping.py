@@ -139,7 +139,7 @@ def test_update_step_wraps_heading():
 
     # Update
     camera_model = make_camera_model(z_led1, z_led2, config)
-    state_upd, _log_lik = update_step(
+    state_upd, _log_lik, _ = update_step(
         state_pred,
         camera_model,
         frame_idx=0,

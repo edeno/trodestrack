@@ -638,7 +638,7 @@ def test_ukf_heading_respects_camera_mask(ukf_config):
 
     # Masked observation should perform no update and return zero log-likelihood.
     heading_model = make_heading_model(z_led1, z_led2, config_with_heading)
-    state_masked, log_lik_masked = update_heading(
+    state_masked, _, log_lik_masked = update_heading(
         base_state,
         heading_model,
         frame_idx=0,
@@ -655,7 +655,7 @@ def test_ukf_heading_respects_camera_mask(ukf_config):
     assert float(log_lik_masked) == pytest.approx(0.0)
 
     # With mask True, heading should move toward measurement (0 rad).
-    state_updated, log_lik_used = update_heading(
+    state_updated, _, log_lik_used = update_heading(
         base_state,
         heading_model,
         frame_idx=0,

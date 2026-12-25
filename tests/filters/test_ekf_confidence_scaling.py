@@ -55,7 +55,7 @@ def test_high_confidence_reduces_covariance_more(ekf_config, initial_state):
     # High confidence update
     conf_high = jnp.array([0.99, 0.99, 0.99, 0.99])
     camera_model_high = make_camera_model(z_led1, z_led2, ekf_config, conf_high)
-    state_high, _ = update_step(
+    state_high, *_ = update_step(
         initial_state,
         camera_model_high,
         frame_idx=0,
@@ -67,7 +67,7 @@ def test_high_confidence_reduces_covariance_more(ekf_config, initial_state):
     # Low confidence update
     conf_low = jnp.array([0.1, 0.1, 0.1, 0.1])
     camera_model_low = make_camera_model(z_led1, z_led2, ekf_config, conf_low)
-    state_low, _ = update_step(
+    state_low, *_ = update_step(
         initial_state,
         camera_model_low,
         frame_idx=0,
@@ -95,7 +95,7 @@ def test_high_confidence_pulls_mean_more(ekf_config, initial_state):
     # High confidence update
     conf_high = jnp.array([0.99, 0.99, 0.99, 0.99])
     camera_model_high = make_camera_model(z_led1, z_led2, ekf_config, conf_high)
-    state_high, _ = update_step(
+    state_high, *_ = update_step(
         initial_state,
         camera_model_high,
         frame_idx=0,
@@ -107,7 +107,7 @@ def test_high_confidence_pulls_mean_more(ekf_config, initial_state):
     # Low confidence update
     conf_low = jnp.array([0.1, 0.1, 0.1, 0.1])
     camera_model_low = make_camera_model(z_led1, z_led2, ekf_config, conf_low)
-    state_low, _ = update_step(
+    state_low, *_ = update_step(
         initial_state,
         camera_model_low,
         frame_idx=0,
@@ -134,7 +134,7 @@ def test_zero_confidence_smaller_update_than_high(ekf_config, initial_state):
     # Zero confidence (will be clipped to minimum 1e-2)
     conf_zero = jnp.array([0.0, 0.0, 0.0, 0.0])
     camera_model_zero = make_camera_model(z_led1, z_led2, ekf_config, conf_zero)
-    state_zero, _ = update_step(
+    state_zero, *_ = update_step(
         initial_state,
         camera_model_zero,
         frame_idx=0,
@@ -146,7 +146,7 @@ def test_zero_confidence_smaller_update_than_high(ekf_config, initial_state):
     # High confidence
     conf_high = jnp.array([0.99, 0.99, 0.99, 0.99])
     camera_model_high = make_camera_model(z_led1, z_led2, ekf_config, conf_high)
-    state_high, _ = update_step(
+    state_high, *_ = update_step(
         initial_state,
         camera_model_high,
         frame_idx=0,
@@ -174,7 +174,7 @@ def test_confidence_per_led_covariance(ekf_config, initial_state):
     # Both LEDs high confidence
     conf_both_high = jnp.array([0.99, 0.99, 0.99, 0.99])
     camera_model_both = make_camera_model(z_led1, z_led2, ekf_config, conf_both_high)
-    state_both, _ = update_step(
+    state_both, *_ = update_step(
         initial_state,
         camera_model_both,
         frame_idx=0,
@@ -186,7 +186,7 @@ def test_confidence_per_led_covariance(ekf_config, initial_state):
     # LED1 high, LED2 low
     conf_led1_high = jnp.array([0.99, 0.99, 0.01, 0.01])
     camera_model_led1 = make_camera_model(z_led1, z_led2, ekf_config, conf_led1_high)
-    state_led1, _ = update_step(
+    state_led1, *_ = update_step(
         initial_state,
         camera_model_led1,
         frame_idx=0,
@@ -213,7 +213,7 @@ def test_default_confidence_is_high(ekf_config, initial_state):
     camera_model_default = make_camera_model(
         z_led1, z_led2, ekf_config, confidence=None
     )
-    state_default, _ = update_step(
+    state_default, *_ = update_step(
         initial_state,
         camera_model_default,
         frame_idx=0,
@@ -225,7 +225,7 @@ def test_default_confidence_is_high(ekf_config, initial_state):
     # Update with explicit high confidence
     conf_high = jnp.array([1.0, 1.0, 1.0, 1.0])
     camera_model_explicit = make_camera_model(z_led1, z_led2, ekf_config, conf_high)
-    state_explicit, _ = update_step(
+    state_explicit, *_ = update_step(
         initial_state,
         camera_model_explicit,
         frame_idx=0,
@@ -252,7 +252,7 @@ def test_confidence_clipping():
     # Test very small confidence (should be clipped)
     conf_tiny = jnp.array([1e-10, 1e-10, 1e-10, 1e-10])
     camera_model_tiny = make_camera_model(z_led1, z_led2, config, conf_tiny)
-    state_tiny, _ = update_step(
+    state_tiny, *_ = update_step(
         state,
         camera_model_tiny,
         frame_idx=0,
@@ -264,7 +264,7 @@ def test_confidence_clipping():
     # Test slightly negative confidence (invalid but should be clipped)
     conf_neg = jnp.array([-0.1, -0.1, -0.1, -0.1])
     camera_model_neg = make_camera_model(z_led1, z_led2, config, conf_neg)
-    state_neg, _ = update_step(
+    state_neg, *_ = update_step(
         state,
         camera_model_neg,
         frame_idx=0,
@@ -291,7 +291,7 @@ def test_confidence_affects_log_likelihood(ekf_config, initial_state):
     # High confidence: small R → higher likelihood for good match
     conf_high = jnp.array([0.99, 0.99, 0.99, 0.99])
     camera_model_high = make_camera_model(z_led1, z_led2, ekf_config, conf_high)
-    _, ll_high = update_step(
+    _, ll_high, _ = update_step(
         initial_state,
         camera_model_high,
         frame_idx=0,
@@ -303,7 +303,7 @@ def test_confidence_affects_log_likelihood(ekf_config, initial_state):
     # Low confidence: large R → lower likelihood sensitivity
     conf_low = jnp.array([0.1, 0.1, 0.1, 0.1])
     camera_model_low = make_camera_model(z_led1, z_led2, ekf_config, conf_low)
-    _, ll_low = update_step(
+    _, ll_low, _ = update_step(
         initial_state,
         camera_model_low,
         frame_idx=0,

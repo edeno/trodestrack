@@ -208,7 +208,7 @@ def test_ukf_invalid_heading_geometry_is_exact_noop_with_large_covariance():
         cov=jnp.eye(8) * 1e9,
     )
 
-    updated_state, log_lik = update_heading(
+    updated_state, _, log_lik = update_heading(
         state,
         heading_model,
         frame_idx=0,

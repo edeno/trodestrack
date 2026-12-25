@@ -1,0 +1,235 @@
+"""An LED pair informs the state once, as a center and a heading."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from scipy.stats import chi2
+
+from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
+from trodestrack.models.filter_common import (
+    FilterState,
+    chi2_threshold,
+    state_yaw,
+)
+from trodestrack.models.state_layout import get_layout
+from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
+
+SPACING = 0.04
+ORIENTATION = "2d_cam_6dof_imu_orientation"
+
+FILTERS = [
+    pytest.param(extended_kalman_filter, EKFConfig, "2d_full", id="ekf"),
+    pytest.param(extended_kalman_filter, EKFConfig, ORIENTATION, id="ekf-orientation"),
+    pytest.param(unscented_kalman_filter, UKFConfig, "2d_full", id="ukf"),
+]
+
+
+def _leds(
+    center: np.ndarray, heading: np.ndarray, spacing: float = SPACING
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rear and front LED positions, each ``(n_cam, 2)``."""
+
+    half = 0.5 * spacing * np.column_stack([np.cos(heading), np.sin(heading)])
+    return center - half, center + half
+
+
+def _prior(state_mode: str, *, position_var: float, yaw_var: float) -> FilterState:
+    """A rat at the origin facing +x, uncertain in position and yaw only."""
+
+    layout = get_layout(state_mode)
+    mean = np.zeros(layout.n)
+    cov = 1e-8 * np.eye(layout.n)
+    cov[layout.pos_idx[0], layout.pos_idx[0]] = position_var
+    cov[layout.pos_idx[1], layout.pos_idx[1]] = position_var
+    if layout.has_heading_2d:
+        cov[layout.heading_idx, layout.heading_idx] = yaw_var
+    else:
+        w_idx, z_idx = layout.heading_idx[0], layout.heading_idx[3]
+        mean[w_idx] = 1.0
+        cov[z_idx, z_idx] = yaw_var / 4.0
+    return FilterState(jnp.asarray(mean), jnp.asarray(cov))
+
+
+def _run(
+    run_filter: Callable[..., Any],
+    config: Any,
+    led1: np.ndarray,
+    led2: np.ndarray,
+    prior: FilterState,
+    confidence: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return position, position variance, yaw, and yaw variance per frame."""
+
+    n_cam = len(led1)
+    layout = get_layout(config.state_mode)
+    t_cam = np.arange(n_cam) / 30.0
+    t_imu = np.arange(4 * n_cam + 1) / 120.0
+    n_channels = 6 if config.state_mode == ORIENTATION else 3
+    imu = np.zeros((t_imu.size, n_channels))
+    if n_channels == 6:
+        imu[:, 5] = 9.81
+    result = run_filter(
+        config,
+        t_imu,
+        imu,
+        t_cam,
+        led1,
+        led2,
+        np.ones(n_cam, dtype=bool),
+        initial_state=prior,
+        conf_cam=confidence,
+    )
+    means, covs = result.filtered_means, result.filtered_covariances
+
+    def yaw(state: jnp.ndarray) -> jnp.ndarray:
+        return state_yaw(state, layout)
+
+    gradient = jax.vmap(jax.grad(yaw))(means)
+    yaw_var = jnp.einsum("ni,nij,nj->n", gradient, covs, gradient)
+    return (
+        np.asarray(means[:, :2]),
+        np.asarray(covs[:, 0, 0]),
+        np.asarray(jax.vmap(yaw)(means)),
+        np.asarray(yaw_var),
+    )
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_pair_informs_heading_and_position_once(
+    run_filter, config_class, state_mode
+) -> None:
+    """One frame adds one heading and one center's worth of information."""
+
+    config = config_class(
+        state_mode=state_mode,
+        led_distance=SPACING,
+        measurement_noise_pos=0.005**2,
+        measurement_noise_heading=0.05**2,
+        enable_zupt=False,
+    )
+    prior = _prior(state_mode, position_var=0.02**2, yaw_var=0.2**2)
+
+    _, position_var, _, yaw_var = _run(
+        run_filter, config, *_leds(np.zeros((1, 2)), np.zeros(1)), prior
+    )
+
+    expected_yaw_var = 1.0 / (1.0 / 0.2**2 + 1.0 / 0.05**2)
+    expected_position_var = 1.0 / (1.0 / 0.02**2 + 2.0 / 0.005**2)
+    assert yaw_var[0] == pytest.approx(expected_yaw_var, rel=0.02)
+    # The solver's fixed jitter adds up to 2e-6 m²; using the pair twice would
+    # remove 6e-6 m².
+    assert position_var[0] == pytest.approx(expected_position_var, abs=2.5e-6)
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@pytest.mark.parametrize(
+    ("shift_m", "turn_rad"),
+    [(1.0, np.pi / 2), (0.0, np.pi)],
+    ids=["reflection", "swapped_labels"],
+)
+def test_rejected_pair_leaves_heading_alone(
+    run_filter, config_class, state_mode, shift_m: float, turn_rad: float
+) -> None:
+    center, heading = np.zeros((40, 2)), np.zeros(40)
+    outlier = np.arange(40) == 30
+    center[outlier, 0] = shift_m
+    heading[outlier] = turn_rad
+    config = config_class(
+        state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
+    )
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    position, _, yaw, _ = _run(run_filter, config, *_leds(center, heading), prior)
+
+    assert np.abs(yaw[30]) < np.deg2rad(1.0)
+    assert np.linalg.norm(position[30]) < 1e-3
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_low_confidence_weakens_the_heading(
+    run_filter, config_class, state_mode
+) -> None:
+    """Position noise scales as 1 / confidence, so heading noise must as well."""
+
+    config = config_class(state_mode=state_mode, led_distance=SPACING)
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+    leds = _leds(np.zeros((1, 2)), np.zeros(1))
+
+    _, _, _, yaw_var = _run(
+        run_filter, config, *leds, prior, confidence=np.full((1, 4), 0.1)
+    )
+
+    expected = 1.0 / (1.0 / 0.1**2 + 0.1 / config.measurement_noise_heading)
+    assert yaw_var[0] == pytest.approx(expected, rel=0.03)
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_center_follows_the_more_confident_led(
+    run_filter, config_class, state_mode
+) -> None:
+    led1, led2 = _leds(np.zeros((1, 2)), np.zeros(1))
+    led2 = led2 + np.array([0.0, 0.004])  # displaced sideways, and not trusted
+    config = config_class(state_mode=state_mode, led_distance=SPACING)
+    prior = _prior(state_mode, position_var=0.05**2, yaw_var=0.02**2)
+
+    position, _, _, _ = _run(
+        run_filter,
+        config,
+        led1,
+        led2,
+        prior,
+        confidence=np.array([[1.0, 1.0, 0.01, 0.01]]),
+    )
+
+    assert np.linalg.norm(position[0]) < 5e-4
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_implausible_spacing_informs_position_only(
+    run_filter, config_class, state_mode
+) -> None:
+    center, heading = np.array([[0.01, 0.0]]), np.array([0.5])
+    config = config_class(state_mode=state_mode, led_distance=SPACING)
+    prior = _prior(state_mode, position_var=0.05**2, yaw_var=0.3**2)
+
+    position, _, yaw, yaw_var = _run(
+        run_filter, config, *_leds(center, heading, spacing=2.0 * SPACING), prior
+    )
+
+    np.testing.assert_allclose(position[0], center[0], atol=5e-4)
+    assert abs(yaw[0]) < 1e-4
+    assert yaw_var[0] == pytest.approx(0.3**2, rel=0.01)
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_implausible_heading_does_not_discard_the_position(
+    run_filter, config_class, state_mode
+) -> None:
+    """Swapped labels reverse the heading but leave the center where it was."""
+
+    center, heading = np.array([[0.02, 0.0]]), np.array([np.pi])
+    config = config_class(
+        state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
+    )
+    prior = _prior(state_mode, position_var=0.05**2, yaw_var=0.05**2)
+
+    position, _, yaw, _ = _run(run_filter, config, *_leds(center, heading), prior)
+
+    np.testing.assert_allclose(position[0], center[0], atol=1e-3)
+    assert abs(yaw[0]) < 1e-4
+
+
+@pytest.mark.parametrize("dof", [1, 2, 4])
+@pytest.mark.parametrize("probability", [0.95, 0.975, 0.99, 0.997])
+def test_gate_thresholds_match_the_chi2_distribution(
+    dof: int, probability: float
+) -> None:
+    assert float(chi2_threshold(dof, probability)) == pytest.approx(
+        chi2.ppf(probability, dof), rel=1e-3
+    )

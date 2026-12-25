@@ -42,7 +42,7 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -52,6 +52,7 @@ from jax import jacfwd, lax, tree_util
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
     FilterState,
+    FrameRejection,
     ImuSteps,
     build_quaternion_transition_jacobian,
     camera_stationary_zupt_gate_2d,
@@ -64,6 +65,7 @@ from trodestrack.models.filter_common import (
     imu_stationary_zupt_gate,
     initialize_state,
     joseph_update,
+    led_center_transform,
     normalize_state_orientation,
     psd_solve,
     state_yaw,
@@ -258,6 +260,7 @@ def _extended_kalman_filter_impl(
         layout=layout,
         z_led1_all=Z_cam_led1_jax,
         z_led2_all=Z_cam_led2_jax,
+        conf_all=conf_cam_jax,
     )
 
     event_model = EventLocationModel(
@@ -306,21 +309,14 @@ def _extended_kalman_filter_impl(
 
         state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
 
-        state_after_pos, log_lik_pos = update_step(
+        state_after_camera, log_lik_camera, _ = update_step(
             state_pred,
             camera_model,
             t_idx,
             mask_cam_jax[t_idx],
             config_for_filter,
             layout=layout,
-        )
-
-        state_after_heading, log_lik_heading = update_heading(
-            state_after_pos,
-            heading_model,
-            t_idx,
-            mask_cam_jax[t_idx],
-            layout=layout,
+            heading_model=heading_model,
         )
 
         has_seen_vision_next = has_seen_vision_prev | frame_has_led
@@ -351,7 +347,7 @@ def _extended_kalman_filter_impl(
             )
         )
         state_after_zupt, log_lik_zupt = update_zupt(
-            state_after_heading,
+            state_after_camera,
             config_for_filter,
             active=has_seen_vision_next & imu_stationary & stationary_context_next,
             layout=layout,
@@ -364,7 +360,7 @@ def _extended_kalman_filter_impl(
             event_source_indices,
         )
 
-        log_lik_k = log_lik_pos + log_lik_heading + log_lik_zupt + log_lik_event
+        log_lik_k = log_lik_camera + log_lik_zupt + log_lik_event
 
         outputs = {
             "filtered_mean": state_filt.mean,
@@ -639,8 +635,9 @@ def update_step(
     config: EKFConfig,
     *,
     layout: StateLayout,
-) -> tuple[EKFState, float]:
-    """EKF measurement update step using camera model.
+    heading_model: HeadingPseudoModel | None = None,
+) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
+    """Update the state with one camera frame, or reject the frame.
 
     Parameters
     ----------
@@ -656,144 +653,138 @@ def update_step(
         EKF configuration (used for IEKF iterations and gating).
     layout : StateLayout
         State index mapping.
+    heading_model : HeadingPseudoModel | None
+        If given and enabled, an LED pair is used as its center and its heading
+        instead of as two positions.
 
     Returns
     -------
-    tuple[EKFState, float]
-        Updated state and log-likelihood.
+    state : EKFState
+        Updated state, or the predicted one if the frame was not used.
+    log_likelihood : jnp.ndarray
+        Log-likelihood of the frame (scalar), zero if it was not used.
+    rejection : FrameRejection
+        What the Mahalanobis gate rejected.
 
     Notes
     -----
     Uses the MeasurementModel protocol and generic ekf_projected_update() primitive
     to handle 4D→2D projection for single-LED observations. Supports iterated EKF
     (IEKF) via config.num_iter parameter.
+
+    The gate judges the center first: if it is rejected, the heading is not used
+    either. A heading rejected on its own, as after a label swap, leaves the
+    position update in place.
     """
-    m_pred, P_pred = state.mean, state.cov
+    both_leds, only_led1, only_led2, _ = camera_model.subspace(frame_idx)
+    has_led = jnp.asarray(observation_is_valid, dtype=bool) & (
+        both_leds | only_led1 | only_led2
+    )
+    splits_pair = heading_model is not None and config.use_heading_measurement
+    use_center = both_leds & splits_pair
 
-    # If no valid observation, return prediction unchanged with zero log-likelihood
-    def no_update(m, P):
-        return EKFState(mean=m, cov=P), 0.0
+    def no_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
+        no = jnp.asarray(False)
+        return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection(no, no)
 
-    # If valid observation, perform update
-    def do_update(m, P):
-        # Get LED validity from camera model
-        both_leds, only_led1, only_led2, _ = camera_model.subspace(frame_idx)
-        led1_valid = both_leds | only_led1
-        led2_valid = both_leds | only_led2
+    def do_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
+        # Confidence-scaled R diagonal.
+        R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
+        center_transform, R_center = led_center_transform(R_diag)
+        transform = jnp.where(use_center, center_transform, jnp.eye(4))
+        R_diag = jnp.where(use_center, R_center, R_diag)
 
-        # If no valid observations, return prediction with zero log-likelihood
-        def no_leds_update(m_in, P_in):
-            return EKFState(mean=m_in, cov=P_in), 0.0
+        # IEKF: re-linearize at the current iterate while updating the
+        # same FIXED prior every step. The previous implementation re-
+        # fed each posterior as a fresh prior, which is sequential
+        # filtering — running it ``num_iter`` times against a zero-
+        # residual measurement shrank position variance by 1/num_iter
+        # with no mean change. The fixed-prior corrected-innovation
+        # pattern below matches Sarkka (2013, Algorithm 5.7) and the
+        # 3D path's ``_camera_3d_linear_update``.
+        def iekf_step(
+            iterate: EKFState, _: jnp.ndarray
+        ) -> tuple[EKFState, tuple[jnp.ndarray, jnp.ndarray]]:
+            """One IEKF iteration: linearize at the iterate, update from the prior."""
+            meas_pred = camera_model.predict(iterate.mean)
+            H = transform @ camera_model.jacobian(iterate.mean)
 
-        # If at least one LED valid, perform update (with optional IEKF)
-        def do_leds_update(m_in, P_in):
-            # IEKF: re-linearize at the current iterate while updating the
-            # same FIXED prior every step. The previous implementation re-
-            # fed each posterior as a fresh prior, which is sequential
-            # filtering — running it ``num_iter`` times against a zero-
-            # residual measurement shrank position variance by 1/num_iter
-            # with no mean change. The fixed-prior corrected-innovation
-            # pattern below matches Sarkka (2013, Algorithm 5.7) and the
-            # 3D path's ``_camera_3d_linear_update``.
-            prior_state = EKFState(mean=m_in, cov=P_in)
+            # Innovation z - h(m_iter), NaN-zeroed by camera_model.
+            innovation = transform @ camera_model.innovation(frame_idx, meas_pred)
 
-            def iekf_step(carry, _):
-                """One IEKF iteration: linearize at m_iter, update from prior."""
-                m_iter, _P_iter_unused = carry
+            # Corrected innovation:
+            #   y_corr = (z - h(m_iter)) + H @ (m_iter - m_prior)
+            # When m_iter == m_prior this reduces to a standard EKF
+            # update; for subsequent IEKF iterations it shifts the
+            # innovation so the same prior absorbs the linearization
+            # change instead of the posterior of the previous step.
+            corrected_innovation = innovation + H @ (iterate.mean - prior.mean)
 
-                # Linearize at the current iterate.
-                meas_pred = camera_model.predict(m_iter)
-                H = camera_model.jacobian(m_iter)
-
-                # Innovation z - h(m_iter), NaN-zeroed by camera_model.
-                innovation = camera_model.innovation(frame_idx, meas_pred)
-
-                # Confidence-scaled R diagonal.
-                R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
-
-                # Corrected innovation:
-                #   y_corr = (z - h(m_iter)) + H @ (m_iter - m_prior)
-                # When m_iter == m_prior this reduces to a standard EKF
-                # update; for subsequent IEKF iterations it shifts the
-                # innovation so the same prior absorbs the linearization
-                # change instead of the posterior of the previous step.
-                corrected_innovation = innovation + H @ (m_iter - prior_state.mean)
-
-                # Update the fixed prior with the corrected innovation.
-                state_upd, nis, log_lik = ekf_projected_update(
-                    prior_state,
-                    corrected_innovation,
-                    H,
-                    R_diag,
-                    both_leds,
-                    only_led1,
-                    only_led2,
-                )
-
-                # Wrap scalar heading or normalize quaternion after update.
-                if layout.has_heading_2d:
-                    h_idx = get_heading_index(layout)
-                    m_upd = state_upd.mean.at[h_idx].set(
-                        wrap_angle(state_upd.mean[h_idx])
-                    )
-                else:
-                    m_upd = normalize_state_orientation(state_upd.mean, layout)
-                state_upd = EKFState(mean=m_upd, cov=state_upd.cov)
-
-                return (state_upd.mean, state_upd.cov), (nis, log_lik, both_leds)
-
-            # Run IEKF iterations
-            carry_init = (m_in, P_in)
-            (m_final, P_final), (nis_all, log_lik_all, both_all) = lax.scan(
-                iekf_step, carry_init, jnp.arange(config.num_iter)
+            updated, nis, log_lik = ekf_projected_update(
+                prior,
+                corrected_innovation,
+                H,
+                R_diag,
+                both_leds & ~use_center,
+                only_led1 | use_center,  # the center sits in LED1's slot
+                only_led2,
             )
+            # Wrap scalar heading or normalize quaternion after update.
+            if layout.has_heading_2d:
+                h_idx = get_heading_index(layout)
+                mean = updated.mean.at[h_idx].set(wrap_angle(updated.mean[h_idx]))
+            else:
+                mean = normalize_state_orientation(updated.mean, layout)
+            return EKFState(mean=mean, cov=updated.cov), (nis, log_lik)
 
-            # Extract final (last) iteration values
-            nis_final = nis_all[-1]
-            log_lik_final = log_lik_all[-1]
-            both_final = both_all[-1]
+        updated, (nis_all, log_lik_all) = lax.scan(
+            iekf_step, prior, jnp.arange(config.num_iter)
+        )
+        nis, log_lik = nis_all[-1], log_lik_all[-1]
+        dof = jnp.where(both_leds & ~use_center, 4, 2)
 
-            # Mahalanobis gating: reject if NIS exceeds χ² threshold
-            def apply_gating():
-                """Apply Mahalanobis gating."""
-                # Determine measurement dimensionality for threshold
-                dof = lax.cond(both_final, lambda: 4, lambda: 2)
-                threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
+        def is_outlier(distance: jnp.ndarray, dof: jnp.ndarray | int) -> jnp.ndarray:
+            threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
+            # Written so that a NaN distance is an outlier.
+            return config.use_mahalanobis_gating & ~(distance < threshold)
 
-                # Gate: accept if NIS < threshold, reject otherwise
-                def accept_measurement():
-                    return EKFState(mean=m_final, cov=P_final), log_lik_final
+        def keep_unless(is_rejected: jnp.ndarray, new: Any, old: Any) -> Any:
+            return jax.tree.map(lambda a, b: jnp.where(is_rejected, b, a), new, old)
 
-                def reject_measurement():
-                    # Return prediction unchanged with zero log-likelihood
-                    return EKFState(mean=m_in, cov=P_in), 0.0
+        camera_rejected = is_outlier(nis, dof)
+        updated, log_lik = keep_unless(
+            camera_rejected, (updated, log_lik), (prior, jnp.zeros_like(log_lik))
+        )
+        if heading_model is None:
+            return updated, log_lik, FrameRejection(camera_rejected, jnp.asarray(False))
 
-                return lax.cond(
-                    nis_final < threshold, accept_measurement, reject_measurement
-                )
+        use_heading = heading_model.use_measurement(frame_idx) & ~camera_rejected
+        with_heading, heading_nis, heading_log_lik = update_heading(
+            updated, heading_model, frame_idx, use_heading, layout=layout
+        )
+        heading_rejected = use_heading & is_outlier(heading_nis, 1)
+        updated, heading_log_lik = keep_unless(
+            heading_rejected,
+            (with_heading, heading_log_lik),
+            (updated, jnp.zeros_like(heading_log_lik)),
+        )
+        return (
+            updated,
+            log_lik + heading_log_lik,
+            FrameRejection(camera_rejected, heading_rejected),
+        )
 
-            def no_gating():
-                """Return update without gating."""
-                return EKFState(mean=m_final, cov=P_final), log_lik_final
-
-            # Use lax.cond to select gating vs no-gating path
-            return lax.cond(config.use_mahalanobis_gating, apply_gating, no_gating)
-
-        # Conditional update based on whether we have any valid LEDs
-        return lax.cond(led1_valid | led2_valid, do_leds_update, no_leds_update, m, P)
-
-    # Conditional update based on validity flag
-    return lax.cond(observation_is_valid, do_update, no_update, m_pred, P_pred)
+    return lax.cond(has_led, do_update, no_update, state)
 
 
 def update_heading(
     state: EKFState,
     heading_model: HeadingPseudoModel,
     frame_idx: int,
-    observation_is_valid: bool,
+    observation_is_valid: bool | jnp.ndarray,
     *,
     layout: StateLayout,
-) -> tuple[EKFState, jnp.ndarray]:
+) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
     """Apply 1D heading pseudo-measurement update using heading model.
 
     Parameters
@@ -804,15 +795,19 @@ def update_heading(
         Heading measurement model with preallocated frame data.
     frame_idx : int
         Current frame index.
-    observation_is_valid : bool
+    observation_is_valid : bool | jnp.ndarray
         Camera validity flag (False skips update entirely).
     layout : StateLayout
         State index mapping.
 
     Returns
     -------
-    tuple[EKFState, jnp.ndarray]
-        Updated state and heading measurement log-likelihood (scalar).
+    state : EKFState
+        Updated state.
+    nis : jnp.ndarray
+        Normalized innovation squared (scalar), zero if not updated.
+    log_likelihood : jnp.ndarray
+        Heading measurement log-likelihood (scalar), zero if not updated.
 
     Notes
     -----
@@ -821,13 +816,20 @@ def update_heading(
     """
     observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
 
-    def no_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
-        return state_in, jnp.array(0.0, dtype=state_in.mean.dtype)
+    def no_update(
+        state_in: EKFState,
+    ) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
+        zero = jnp.array(0.0, dtype=state_in.mean.dtype)
+        return state_in, zero, zero
 
-    def do_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
+    def do_update(
+        state_in: EKFState,
+    ) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
         use_heading = heading_model.use_measurement(frame_idx)
 
-        def apply_update(state_valid: EKFState) -> tuple[EKFState, jnp.ndarray]:
+        def apply_update(
+            state_valid: EKFState,
+        ) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
             m, P = state_valid.mean, state_valid.cov
 
             # Get heading prediction from model
@@ -864,11 +866,10 @@ def update_heading(
 
             # Log-likelihood
             S_scalar = S[0, 0]
-            log_lik = -0.5 * (
-                jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + innov**2 / S_scalar
-            )
+            nis = innov**2 / S_scalar
+            log_lik = -0.5 * (jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + nis)
 
-            return EKFState(m_upd, P_upd), log_lik
+            return EKFState(m_upd, P_upd), nis, log_lik
 
         return lax.cond(use_heading, apply_update, no_update, state_in)
 
