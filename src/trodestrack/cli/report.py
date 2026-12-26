@@ -16,10 +16,13 @@ import argparse
 import re
 from pathlib import Path
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 from numpy.typing import NDArray
 
 from trodestrack.cli.utils import friendly_cli_errors
+from trodestrack.models.filter_common import FilterCoreConfig, state_yaw
 from trodestrack.models.state_layout import (
     LAYOUT_REGISTRY,
     StateLayout,
@@ -29,9 +32,7 @@ from trodestrack.qa.metrics import compute_nees
 from trodestrack.qa.report import generate_qa_report
 
 # Fallback when ``metadata.txt`` is missing or does not record ``State mode``.
-# Matches the ``filter`` / ``smooth`` default in cli/_defaults.py and
-# applies to the run directories those subcommands produce.
-_DEFAULT_STATE_MODE = "2d_cam_3d_imu"
+_DEFAULT_STATE_MODE = FilterCoreConfig().state_mode
 
 
 def add_report_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -313,7 +314,7 @@ def _read_state_mode_from_metadata(run_dir: Path) -> str:
     Returns
     -------
     str
-        The recorded state mode (e.g. ``"2d_cam_3d_imu"``) when found.
+        The recorded state mode (e.g. ``"2d_full"``) when found.
         Falls back to :data:`_DEFAULT_STATE_MODE` when ``metadata.txt``
         is absent or does not include a ``State mode:`` line.
     """
@@ -353,7 +354,7 @@ def _build_qa_inputs_from_run(
     state_layout : StateLayout or None, optional
         Layout describing how to index the state vector. When ``None``,
         the layout is read from ``run_dir/metadata.txt`` (or falls back
-        to the ``2d_cam_3d_imu`` default).
+        to the default mode of ``filter`` and ``smooth``).
 
     Returns
     -------
@@ -370,7 +371,7 @@ def _build_qa_inputs_from_run(
         next to the means is missing, or the ground-truth files are
         absent.
     ValueError
-        If the layout does not use a 2D scalar heading, or the loaded
+        If the layout does not describe a 2D track, or the loaded
         arrays disagree on length / shape.
     """
     if not run_dir.exists():
@@ -387,12 +388,11 @@ def _build_qa_inputs_from_run(
             )
         state_layout = get_layout(mode)
 
-    if not state_layout.has_heading_2d:
+    if len(state_layout.pos_idx) != 2:
         raise ValueError(
-            "--from-run currently supports only 2D-heading state layouts "
-            f"(got {state_layout.n}D state with non-scalar heading_idx="
-            f"{state_layout.heading_idx!r}). For 3D-orientation runs, "
-            "construct a qa_inputs/ directory manually and use --run."
+            "--from-run currently supports only 2D position layouts (got a "
+            f"{state_layout.n}D state with pos_idx={state_layout.pos_idx!r}). For "
+            "3D runs, construct a qa_inputs/ directory manually and use --run."
         )
 
     smoothed = run_dir / "smoothed_means.txt"
@@ -440,11 +440,14 @@ def _build_qa_inputs_from_run(
     # For 3D-IMU layouts, vel_idx includes vz; the QA report consumes
     # 2D velocities, so take the first two components (vx, vy).
     vel_idx = np.asarray(state_layout.vel_idx[:2], dtype=int)
-    heading_idx = int(state_layout.heading_idx)  # type: ignore[arg-type]
 
+    def pose(state: jnp.ndarray) -> jnp.ndarray:
+        return jnp.append(state[pos_idx], state_yaw(state, state_layout))
+
+    poses_est = np.asarray(jax.vmap(pose)(jnp.asarray(means)))
     positions_est = means[:, pos_idx]
     velocities_est = means[:, vel_idx]
-    headings_est = means[:, heading_idx]
+    headings_est = poses_est[:, 2]
 
     positions_true = np.asarray(
         _load_array_auto(gt_pos_path, "Ground-truth positions"), dtype=float
@@ -477,18 +480,16 @@ def _build_qa_inputs_from_run(
     # directory with separate velocities_true.npy and use --run.
     velocities_true = np.asarray(velocities_est, dtype=float).copy()
 
-    # NEES on the (x, y, θ) sub-state. Build a sub-covariance by
-    # selecting the matching rows/columns; angle wrapping on the
-    # heading residual is handled inside compute_nees via the
-    # explicit heading-idx kwarg (third sub-state dimension).
-    sub_idx = np.concatenate([pos_idx, np.array([heading_idx], dtype=int)])
-    sub_states_est = means[:, sub_idx]
-    sub_states_true = np.column_stack([positions_true, headings_true])
-    sub_covs = covs[:, sub_idx[:, None], sub_idx[None, :]]
+    # NEES on the pose (x, y, θ), with the state covariance carried over to it.
+    # Angle wrapping on the heading residual is handled inside compute_nees via
+    # the explicit heading-idx kwarg.
+    pose_gradient = np.asarray(
+        jax.vmap(jax.jacfwd(pose))(jnp.asarray(means)), dtype=float
+    )
     nees = compute_nees(
-        sub_states_true,
-        sub_states_est,
-        sub_covs,
+        np.column_stack([positions_true, headings_true]),
+        poses_est,
+        pose_gradient @ covs @ pose_gradient.transpose(0, 2, 1),
         heading_idx=2,
     )
 

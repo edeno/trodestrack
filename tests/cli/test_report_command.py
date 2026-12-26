@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from trodestrack import main
-from trodestrack.cli.report import load_run_data
+from trodestrack.cli.report import _build_qa_inputs_from_run, load_run_data
 
 
 @pytest.fixture
@@ -685,7 +685,6 @@ def _build_smooth_output_dir(
     means = np.zeros((n, n_state))
     pos_idx = list(layout.pos_idx)
     vel_idx = list(layout.vel_idx[:2])
-    head_idx = int(layout.heading_idx)  # only 2D layouts are exercised here
     means[:, pos_idx] = positions_true + rng.standard_normal((n, 2)) * 0.005
     means[:, vel_idx] = (
         np.column_stack(
@@ -696,11 +695,17 @@ def _build_smooth_output_dir(
         )
         + rng.standard_normal((n, 2)) * 0.01
     )
-    means[:, head_idx] = headings_true + rng.standard_normal(n) * 0.05
-
     # Diagonal covariance avoids any PSD pathology and gives compute_nees
     # well-defined chi-squared(3) samples on the (x, y, heading) sub-state.
     cov_diag = np.full(n_state, 1e-3)
+    headings = headings_true + rng.standard_normal(n) * 0.05
+    if layout.has_heading_2d:
+        means[:, layout.heading_idx] = headings
+    else:
+        w, _, _, z = layout.heading_idx
+        means[:, w], means[:, z] = np.cos(headings / 2), np.sin(headings / 2)
+        # Quaternion components change half as fast as the angle.
+        cov_diag[list(layout.heading_idx)] /= 4
     covs = np.broadcast_to(np.diag(cov_diag), (n, n_state, n_state)).copy()
 
     np.savetxt(run_dir / "smoothed_means.txt", means)
@@ -729,12 +734,30 @@ def _build_smooth_output_dir(
     return run_dir, gt_pos_path, gt_head_path
 
 
+def test_report_from_run_reads_the_heading_from_a_quaternion(tmp_path: Path) -> None:
+    """The same track must give the same report inputs in either kind of layout."""
+    inputs = []
+    for state_mode in ("2d_cam_3d_imu", "2d_cam_6dof_imu_orientation"):
+        parent = tmp_path / state_mode
+        parent.mkdir()
+        run = _build_smooth_output_dir(parent, state_mode=state_mode)
+        inputs.append(_build_qa_inputs_from_run(*run))
+    scalar, quaternion = inputs
+
+    turn = np.exp(1j * (quaternion["headings_est"] - scalar["headings_est"]))
+    np.testing.assert_allclose(turn, 1.0, atol=1e-5)
+    np.testing.assert_allclose(quaternion["nees"], scalar["nees"], rtol=1e-3)
+
+
+@pytest.mark.parametrize("state_mode", ["2d_cam_3d_imu", "2d_cam_6dof_imu_orientation"])
 def test_report_from_run_synthesizes_qa_inputs_from_smooth_output(
-    tmp_path: Path,
+    tmp_path: Path, state_mode: str
 ) -> None:
     """``trodestrack report --from-run`` must render a PDF directly from
     a filter/smooth output directory once ground truth is supplied."""
-    run_dir, gt_pos_path, gt_head_path = _build_smooth_output_dir(tmp_path, n=80)
+    run_dir, gt_pos_path, gt_head_path = _build_smooth_output_dir(
+        tmp_path, state_mode=state_mode
+    )
     pdf_path = tmp_path / "report.pdf"
 
     with patch(
