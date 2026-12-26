@@ -4,7 +4,7 @@ The UKF uses sigma-point transforms to handle nonlinearity without
 Jacobians. It propagates (2n+1) sigma points through nonlinear dynamics
 and measurements, where ``n`` is the state dimension selected by
 ``UKFConfig.state_mode`` (resolved via ``StateLayout``). For example,
-the legacy 8D ``2d_full`` layout uses 17 sigma points; the default 10D
+the legacy 8D ``2d_full`` layout uses 17 sigma points; the UKF default, 10D
 ``2d_cam_3d_imu`` layout uses 21. Quaternion-orientation layouts are
 rejected by the UKF.
 
@@ -74,7 +74,12 @@ from trodestrack.models.sensors.event_location import (
     update_event_location,
 )
 from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
-from trodestrack.models.state_layout import StateLayout, get_heading_index, get_layout
+from trodestrack.models.state_layout import (
+    StateLayout,
+    StateMode,
+    get_heading_index,
+    get_layout,
+)
 
 # =============================================================================
 # Configuration & State
@@ -107,6 +112,9 @@ class UKFConfig(FilterCoreConfig):
     ``UKFConfig.conservative()`` spells out the default spread;
     ``UKFConfig.aggressive()`` spreads the points 5.7 standard deviations.
     """
+
+    # The UKF cannot run the quaternion mode that the EKF defaults to.
+    state_mode: StateMode = "2d_cam_3d_imu"
 
     alpha: float = 0.5
     beta: float = 2.0

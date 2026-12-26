@@ -173,7 +173,7 @@ def plot_dropout_scenario(
         output_path: Output file path
         state_mode: Filter state-mode name; used to resolve the gyro-bias
             column from ``StateLayout`` so the bias panel does not silently
-            plot heading under the default 10D ``2d_cam_3d_imu`` layout.
+            plot another state under a different layout.
     """
     layout = get_layout(state_mode)
     gyro_bias_idx = layout.bias_gyro_idx[0]
@@ -549,7 +549,9 @@ def main() -> None:
     )
 
     # Shared config (circular motion - most challenging for dropouts)
+    # The simulated IMU has 3 channels; the default mode needs 6.
     ekf_config = EKFConfig(
+        state_mode="2d_full",
         process_noise_pos=0.01**2 / 0.005,
         process_noise_vel=0.1**2 / 0.005,
         process_noise_heading=0.01**2 / 0.005,

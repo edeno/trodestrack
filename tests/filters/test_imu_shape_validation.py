@@ -22,6 +22,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from trodestrack.config.schemas import FilterConfig
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 from trodestrack.runtime.offline import rts_smoother, sigma_point_smoother
@@ -131,9 +132,14 @@ def test_ekf_accepts_6_channel_imu_for_6dof_orientation_layout(sim_2d):
     assert np.all(np.isfinite(np.asarray(result.filtered_means)))
 
 
-def test_ekf_rejects_3_channel_imu_for_6dof_orientation_layout(sim_2d):
-    with pytest.raises(ValueError, match="requires 6-channel IMU"):
-        _run_ekf(sim_2d, "2d_cam_6dof_imu_orientation", sim_2d["U_imu"])
+def test_default_ekf_names_the_mode_for_a_3_channel_imu(sim_2d):
+    """The default needs 6 channels; the error must say what to do with 3."""
+    with pytest.raises(ValueError, match=r"requires 6-channel IMU.*'2d_full'"):
+        _run_ekf(sim_2d, EKFConfig().state_mode, sim_2d["U_imu"])
+
+
+def test_yaml_sessions_and_the_ekf_share_one_default_mode():
+    assert FilterConfig().state_mode == EKFConfig().state_mode
 
 
 # -----------------------------------------------------------------------------
@@ -156,6 +162,12 @@ def _run_ukf(sim, state_mode, U_imu):
 
 def test_ukf_accepts_correct_3_channel_imu_for_2d_layout(sim_2d):
     result = _run_ukf(sim_2d, "2d_full", sim_2d["U_imu"])
+    assert np.all(np.isfinite(np.asarray(result.filtered_means)))
+
+
+def test_ukf_runs_in_its_default_mode(sim_2d):
+    """The UKF cannot run the mode that the EKF defaults to."""
+    result = _run_ukf(sim_2d, UKFConfig().state_mode, sim_2d["U_imu"])
     assert np.all(np.isfinite(np.asarray(result.filtered_means)))
 
 

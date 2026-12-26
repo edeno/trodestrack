@@ -455,7 +455,12 @@ def test_beam_crossing_between_frames_does_not_shift_the_track(
     assert delays[frame, 0] == pytest.approx(t_cam[frame] - t_event, abs=1e-6)
 
     result = run_filter(
-        config(led_distance=0.04, damping_coeff=0.0, process_noise_vel=1.0),
+        config(
+            state_mode="2d_full",
+            led_distance=0.04,
+            damping_coeff=0.0,
+            process_noise_vel=1.0,
+        ),
         t_imu,
         np.zeros((t_imu.size, 3)),
         t_cam,

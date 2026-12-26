@@ -38,7 +38,7 @@ sim_config = SimpleSimConfig(duration_s=10.0)
 sim = simulate_circular(sim_config)
 
 # Run EKF
-ekf_config = EKFConfig()
+ekf_config = EKFConfig(state_mode="2d_full")  # matches the simulated 3-channel IMU
 result = extended_kalman_filter(
     ekf_config,
     sim["t_imu"],
@@ -52,7 +52,7 @@ result = extended_kalman_filter(
 # Extract states using layout (dimension-agnostic!)
 layout = get_layout(ekf_config.state_mode)
 positions = result.filtered_means[:, layout.pos_idx]  # (N, 2) in meters
-velocities = result.filtered_means[:, layout.vel_idx]  # (N, 3) for default 2d_cam_3d_imu (vx, vy, vz)
+velocities = result.filtered_means[:, layout.vel_idx]  # (N, 2) in m/s
 headings = result.filtered_means[:, layout.heading_idx]  # (N,) in radians
 ```
 

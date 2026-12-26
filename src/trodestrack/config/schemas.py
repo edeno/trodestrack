@@ -262,7 +262,7 @@ class FilterConfig(BaseModel):
         "2d_full",
         "2d_cam_3d_imu",
         "2d_cam_6dof_imu_orientation",
-    ] = "2d_cam_3d_imu"
+    ] = "2d_cam_6dof_imu_orientation"
     led_distance: float | None = None
     use_heading_measurement: bool | None = None
     process_noise_pos: float | None = None

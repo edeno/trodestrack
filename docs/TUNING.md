@@ -52,7 +52,7 @@ from trodestrack.qa.report import generate_qa_report
 # pipeline, e.g. via ``simulate_rat_imu`` for synthetic data.
 # sim = load_my_data(...)
 
-cfg = EKFConfig()
+cfg = EKFConfig(state_mode="2d_full")  # for 3-channel data; the default needs 6 channels
 layout = get_layout(cfg.state_mode)
 result = extended_kalman_filter(
     cfg,
@@ -645,7 +645,7 @@ cfg = EKFConfig(
 
     # --- Advanced ---
     num_iter=1,                            # IEKF iterations (1 = standard EKF)
-    state_mode="2d_cam_3d_imu",            # Default 10D layout
+    state_mode="2d_cam_6dof_imu_orientation",  # Default 14D layout
 )
 ```
 

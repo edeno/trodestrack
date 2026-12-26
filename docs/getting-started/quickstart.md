@@ -111,8 +111,9 @@ sim = simulate_rat_imu(config, seed=42)  # seed is an arg of simulate_rat_imu
 ```python
 from trodestrack.models.ekf import extended_kalman_filter, EKFConfig
 
-# Run filter with default configuration
-cfg = EKFConfig()
+# The simulators model a level 3-channel IMU, which "2d_full" is made for.
+# For a real 6-axis IMU on the head, keep the default mode.
+cfg = EKFConfig(state_mode="2d_full")
 result = extended_kalman_filter(
     cfg,
     sim["t_imu"],
@@ -136,7 +137,7 @@ covariances = result.filtered_covariances              # (N, layout.n, layout.n)
 # Get layout from config (dimension-agnostic!) — already imported above.
 
 # Extract states using layout indices.
-# Defaults: state_mode="2d_cam_3d_imu" -> layout.n=10, layout.vel_idx=(2,3,4) (vx, vy, vz).
+# state_mode="2d_full" -> layout.n=8, layout.vel_idx=(2, 3) (vx, vy).
 positions = result.filtered_means[:, layout.pos_idx]      # (N, 2)
 velocities = result.filtered_means[:, layout.vel_idx]     # (N, len(layout.vel_idx))
 headings = result.filtered_means[:, layout.heading_idx]   # (N,) for scalar-heading layouts
@@ -165,11 +166,12 @@ filtered_cov = np.asarray(result.filtered_covariances)
 pos_idx = list(layout.pos_idx)
 vel_idx_2d = list(layout.vel_idx)[:2]  # X_truth has only vx, vy
 
-# Headings: scalar-2D-heading layouts (vision_only / 2d_full / 2d_cam_3d_imu /
-# 2d_cam_6dof_imu_orientation) expose heading as a scalar yaw angle and the
-# QA report's heading panels can plot ``filtered[:, heading_col]`` directly.
+# Headings: scalar-2D-heading layouts (vision_only / 2d_full / 2d_cam_3d_imu)
+# expose heading as a scalar yaw angle and the QA report's heading panels can
+# plot ``filtered[:, heading_col]`` directly.
 # Tuple-heading layouts (``3d_euler``: 3-tuple Euler; ``3d_quat`` /
-# ``3d_cam_6dof_imu``: 4-tuple scalar-first quaternion) need an explicit
+# ``3d_cam_6dof_imu`` / ``2d_cam_6dof_imu_orientation``: 4-tuple scalar-first
+# quaternion) need an explicit
 # yaw extraction; see ``trodestrack.models.filter_common.state_yaw`` for
 # the reference implementation. ``layout.has_heading_2d`` distinguishes
 # the two cases.

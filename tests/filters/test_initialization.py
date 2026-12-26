@@ -82,7 +82,11 @@ def test_rat_already_running_at_the_start_is_not_rejected(run_filter, config) ->
     t_imu = np.arange(200) / 200.0
     center = np.column_stack([RUNNING_SPEED * t_cam, np.zeros_like(t_cam)])
     result = run_filter(
-        config(led_distance=LED_DISTANCE, use_mahalanobis_gating=True),
+        config(
+            state_mode="2d_full",
+            led_distance=LED_DISTANCE,
+            use_mahalanobis_gating=True,
+        ),
         t_imu,
         np.zeros((t_imu.size, 3)),
         t_cam,

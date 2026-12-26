@@ -135,7 +135,7 @@ uv run python docs/presentation/code/build_presentation.py
 ### Section 2: HOW IT WORKS (Slides 9-18)
 - Kalman filtering (predict-update cycle)
 - State vector — registered modes (5D vision-only, 8D `2d_full`, 10D
-  default `2d_cam_3d_imu`, 14D `2d_cam_6dof_imu_orientation`, and the
+  `2d_cam_3d_imu`, the default 14D `2d_cam_6dof_imu_orientation`, and the
   experimental 16D `3d_cam_6dof_imu`); slide 23 enumerates them
 - IMU pre-integration between camera frames
 - Uncertainty evolution (covariance)

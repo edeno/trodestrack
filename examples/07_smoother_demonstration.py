@@ -116,8 +116,8 @@ def main() -> None:
     }
     # Pin to the 8D ``2d_full`` layout so the heading/bias index extraction
     # below (heading_idx=4, bias_accel_idx=(6, 7)) matches the filter state.
-    # The current EKFConfig() default is "2d_cam_3d_imu" (10D) where heading
-    # is at index 5 and accel biases start at 7.
+    # The default mode has a quaternion and needs a 6-channel IMU, which the
+    # simulator does not provide.
     ekf_params = dict(
         state_mode="2d_full",
         process_noise_pos=0.02,

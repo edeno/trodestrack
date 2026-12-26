@@ -85,7 +85,7 @@ def generate_slide14():
     mask_cam[dropout_mask] = False
 
     # Run EKF
-    ekf_config = EKFConfig()
+    ekf_config = EKFConfig(state_mode="2d_cam_3d_imu")
     result = extended_kalman_filter(
         ekf_config,
         sim["t_imu"],

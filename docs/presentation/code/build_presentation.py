@@ -544,14 +544,14 @@ def build_section_2_how_it_works(builder):
     builder.add_content_slide(
         title="What We Track: The State Vector",
         bullets=[
-            "Default state (mode 2d_cam_3d_imu, 10D):",
+            "State for a level sensor (mode 2d_cam_3d_imu, 10D):",
             "  [x, y, vₓ, vᵧ, vz, θ, b_gz, b_ax, b_ay, b_az]",
             "Position (x, y) m · velocity (vₓ, vᵧ, vz) m/s · heading θ rad",
             "Gyro bias b_gz · accel biases (b_ax, b_ay, b_az)",
             "Why biases? Prevent unbounded drift over time",
             "Other modes via state_mode: vision_only (5D), 2d_full (8D), 3d_quat (16D)",
         ],
-        notes="TrodesTrack's default state vector is the 10D 2d_cam_3d_imu layout: [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]. Position and velocity are obvious; vz is included for rearing detection. Heading θ tracks rat orientation in 2D. The key innovation: estimating IMU biases as part of the state — they drift slowly (random walk), and estimating them prevents unbounded integration error. Camera measurements provide the observability needed to correct biases. Other state_mode choices: vision_only (5D, camera-only) for the simplest case, 2d_full (8D, 2D-IMU only) for sessions without vertical motion, and 3d_quat / 3d_cam_6dof_imu (16D, experimental) for full 3D pose with quaternion orientation.",
+        notes="TrodesTrack's 10D 2d_cam_3d_imu state vector is: [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]. Position and velocity are obvious; vz is included for rearing detection. Heading θ tracks rat orientation in 2D. The key innovation: estimating IMU biases as part of the state — they drift slowly (random walk), and estimating them prevents unbounded integration error. Camera measurements provide the observability needed to correct biases. The default, 2d_cam_6dof_imu_orientation (14D), replaces the heading by a quaternion, because a sensor on the head tilts. Other state_mode choices: vision_only (5D, camera-only) for the simplest case, 2d_full (8D, 2D-IMU only) for sessions without vertical motion, and 3d_quat / 3d_cam_6dof_imu (16D, experimental) for full 3D pose with quaternion orientation.",
     )
 
     # Slide 12: The Predict Step (IMU Integration)
@@ -684,12 +684,12 @@ def build_section_3_features(builder):
         bullets=[
             "vision_only: [x, y, vx, vy, θ] — 5D, camera only, no IMU biases",
             "2d_full: [x, y, vx, vy, θ, b_gz, b_ax, b_ay] — 8D, 2D camera + 2D IMU",
-            "2d_cam_3d_imu: 10D, 2D camera + 3D IMU (default; adds vz, b_az for rearing)",
-            "2d_cam_6dof_imu_orientation: 14D, quaternion orientation + 2D camera (experimental)",
+            "2d_cam_3d_imu: 10D, 2D camera + 3D IMU (level sensor; adds vz, b_az for rearing)",
+            "2d_cam_6dof_imu_orientation: 14D, quaternion orientation + 2D camera (default)",
             "3d_euler / 3d_quat / 3d_cam_6dof_imu: 15-16D, full 3D pose",
             "Switch by setting EKFConfig(state_mode=...); see docs/user-guide/state-layouts.md",
         ],
-        notes='TrodesTrack supports multiple state layouts via the registry in trodestrack.models.state_layout (see get_layout()). The shipped layouts are vision_only (5D, camera-only), 2d_full (8D), 2d_cam_3d_imu (10D, the default — includes vz / b_az for rearing detection), 2d_cam_6dof_imu_orientation (14D, experimental quaternion orientation with a 2D camera), 3d_euler (15D), and 3d_quat (16D). The experimental ``extended_kalman_filter_3d`` entry point requires state_mode="3d_cam_6dof_imu" (16D, same vector layout as 3d_quat) — 3d_euler / 3d_quat are EKF-compatible state vectors but do not flow through the 3D-camera filter directly. Choose a layout by passing state_mode to EKFConfig / UKFConfig; the user-guide page docs/user-guide/state-layouts.md has the per-mode index tables.',
+        notes='TrodesTrack supports multiple state layouts via the registry in trodestrack.models.state_layout (see get_layout()). The shipped layouts are vision_only (5D, camera-only), 2d_full (8D), 2d_cam_3d_imu (10D, for a level sensor — includes vz / b_az for rearing detection), 2d_cam_6dof_imu_orientation (14D, the default — quaternion orientation with a 2D camera), 3d_euler (15D), and 3d_quat (16D). The experimental ``extended_kalman_filter_3d`` entry point requires state_mode="3d_cam_6dof_imu" (16D, same vector layout as 3d_quat) — 3d_euler / 3d_quat are EKF-compatible state vectors but do not flow through the 3D-camera filter directly. Choose a layout by passing state_mode to EKFConfig / UKFConfig; the user-guide page docs/user-guide/state-layouts.md has the per-mode index tables.',
     )
 
     # Slide 24: Performance & Scalability
@@ -843,15 +843,15 @@ def build_section_5_advanced(builder):
     builder.add_content_slide(
         title="Roadmap: Extending to 3D",
         bullets=[
-            "Today (default): 10D 2d_cam_3d_imu — 2D camera + 3D-velocity IMU,",
-            "  scalar yaw, with vz / accel-z bias for rearing detection",
-            "Today (experimental): 14D 2d_cam_6dof_imu_orientation",
-            "  (quaternion orientation + 2D camera) and 16D 3d_cam_6dof_imu",
-            "  (full 3D pose, 6-DOF IMU, 3D camera observations)",
+            "Today (default): 14D 2d_cam_6dof_imu_orientation — 2D camera +",
+            "  6-axis IMU, quaternion orientation",
+            "Also today: 10D 2d_cam_3d_imu (level sensor, scalar yaw, vz) and",
+            "  the experimental 16D 3d_cam_6dof_imu (full 3D pose, 6-DOF IMU,",
+            "  3D camera observations)",
             "Future: validated 3D-camera datasets, RTS smoother in 3D mode,",
             "  magnetometer fusion, non-planar arenas",
         ],
-        notes="Today's default is the 10D 2d_cam_3d_imu layout: 2D camera + 3D-velocity IMU with scalar-yaw orientation, and vz / b_az for vertical-motion behaviors like rearing. The 14D 2d_cam_6dof_imu_orientation layout (quaternion orientation with a 2D camera) and the 16D 3d_cam_6dof_imu layout (full 3D pose using extended_kalman_filter_3d with 3D camera observations and 6-DOF IMU) are shipped but experimental — see the tilt-orientation/3D-camera implementation plan in docs/plans/. Future work focuses on validating the 3D camera path against real datasets, finishing RTS smoothing in 3D, and integrating magnetometer fusion. The architecture is layout-driven, so adding a new state_mode is a registry edit rather than a refactor.",
+        notes="Today's default is the 14D 2d_cam_6dof_imu_orientation layout: quaternion orientation with a 2D camera and a 6-axis IMU on the head. The 10D 2d_cam_3d_imu layout (scalar yaw, and vz / b_az for vertical motion like rearing) is for a level sensor. The 16D 3d_cam_6dof_imu layout (full 3D pose using extended_kalman_filter_3d with 3D camera observations and 6-DOF IMU) is shipped but experimental — see the tilt-orientation/3D-camera implementation plan in docs/plans/. Future work focuses on validating the 3D camera path against real datasets, finishing RTS smoothing in 3D, and integrating magnetometer fusion. The architecture is layout-driven, so adding a new state_mode is a registry edit rather than a refactor.",
     )
 
     # Slide 36: Custom Measurement Models

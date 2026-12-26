@@ -35,7 +35,7 @@ def synthetic_data_files(temp_output_dir):
 
     Creates:
         - t_imu.txt: IMU timestamps
-        - U_imu.txt: IMU measurements [ω_z, f_x, f_y]
+        - U_imu.txt: IMU measurements [ω_x, ω_y, ω_z, f_x, f_y, f_z]
         - t_cam.txt: Camera timestamps
         - Z_cam_led1.txt: LED1 positions [x, y]
         - Z_cam_led2.txt: LED2 positions [x, y]
@@ -52,9 +52,8 @@ def synthetic_data_files(temp_output_dir):
     # Simple stationary scenario: small noise around zero
     U_imu = np.column_stack(
         [
-            np.random.randn(n_imu) * 0.001,  # gyro: small noise
-            np.random.randn(n_imu) * 0.01,  # accel_x: small noise
-            np.random.randn(n_imu) * 0.01,  # accel_y: small noise
+            np.random.randn(n_imu, 3) * 0.001,  # gyro: small noise
+            [0.0, 0.0, 9.81] + np.random.randn(n_imu, 3) * 0.01,  # accel: gravity
         ]
     )
 
@@ -133,7 +132,9 @@ def test_smooth_command_saves_required_outputs(
     smoothed_means = np.loadtxt(output_dir / "smoothed_means.txt")
     n_cam = len(np.loadtxt(synthetic_data_files / "t_cam.txt"))
     assert smoothed_means.shape[0] == n_cam
-    assert smoothed_means.shape[1] == 10  # Default 10D state (2d_cam_3d_imu)
+    assert (
+        smoothed_means.shape[1] == 14
+    )  # Default 14D state (2d_cam_6dof_imu_orientation)
 
 
 def test_smooth_command_missing_input_file(temp_output_dir):
@@ -190,9 +191,8 @@ def ten_second_session(temp_output_dir):
     yaw_rate = 0.1  # rad/s
     U_imu = np.column_stack(
         [
-            np.full(n_imu, yaw_rate) + rng.standard_normal(n_imu) * 1e-3,
-            rng.standard_normal(n_imu) * 1e-2,
-            rng.standard_normal(n_imu) * 1e-2,
+            [0.0, 0.0, yaw_rate] + rng.standard_normal((n_imu, 3)) * 1e-3,
+            [0.0, 0.0, 9.81] + rng.standard_normal((n_imu, 3)) * 1e-2,
         ]
     )
 

@@ -120,7 +120,7 @@ sim = simulate_circular(SimpleSimConfig(duration_s=1.0))
 
 # Run filter
 result = extended_kalman_filter(
-    EKFConfig(),
+    EKFConfig(state_mode="2d_full"),  # matches the simulated 3-channel IMU
     sim["t_imu"],
     sim["U_imu"],
     sim["t_cam_exp"],

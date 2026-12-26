@@ -63,7 +63,7 @@ def generate_slide16():
     pos_truth = sim["X_truth"][cam_indices, :2]
 
     # Run EKF
-    ekf_config = EKFConfig()
+    ekf_config = EKFConfig(state_mode="2d_cam_3d_imu")
     ekf_result = extended_kalman_filter(
         ekf_config,
         sim["t_imu"],

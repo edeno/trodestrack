@@ -39,7 +39,7 @@ class TestRTSSmoother:
         sim: SimOut = simulate_stationary(seed=42)
 
         # Run EKF filter
-        cfg = EKFConfig()
+        cfg = EKFConfig(state_mode="2d_cam_3d_imu")
         filter_result = extended_kalman_filter(
             ekf_config=cfg,
             t_imu=sim["t_imu"],
@@ -94,7 +94,7 @@ class TestRTSSmoother:
         sim: SimOut = simulate_circular(seed=42)
 
         # Run EKF filter
-        cfg = EKFConfig()
+        cfg = EKFConfig(state_mode="2d_cam_3d_imu")
         filter_result = extended_kalman_filter(
             ekf_config=cfg,
             t_imu=sim["t_imu"],
@@ -144,7 +144,7 @@ class TestRTSSmoother:
         sim: SimOut = simulate_stationary(seed=42)
 
         # Run EKF filter
-        cfg = EKFConfig()
+        cfg = EKFConfig(state_mode="2d_cam_3d_imu")
         filter_result = extended_kalman_filter(
             ekf_config=cfg,
             t_imu=sim["t_imu"],
@@ -188,7 +188,7 @@ class TestRTSSmoother:
         sim: SimOut = simulate_stationary(seed=42)
 
         # Run EKF filter
-        cfg = EKFConfig()
+        cfg = EKFConfig(state_mode="2d_cam_3d_imu")
         filter_result = extended_kalman_filter(
             ekf_config=cfg,
             t_imu=sim["t_imu"],
@@ -412,7 +412,7 @@ def test_rts_smoother_strictly_improves_circular(
 ) -> None:
     """RTS smoother must strictly reduce position RMSE on circular motion."""
     sim = circular_sim_for_smoother
-    cfg = EKFConfig()
+    cfg = EKFConfig(state_mode="2d_cam_3d_imu")
     filter_result = extended_kalman_filter(
         ekf_config=cfg,
         t_imu=sim["t_imu"],

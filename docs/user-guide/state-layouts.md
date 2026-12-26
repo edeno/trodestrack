@@ -152,10 +152,29 @@ motion only, or want faster processing.
 > and zero-filled IMU samples with the layout-appropriate channel count)
 > until a true camera-only entry point ships.
 
-### `"2d_cam_3d_imu"` (10D) — Default
+### `"2d_cam_6dof_imu_orientation"` (14D) — Default
 
-The default `state_mode` for `EKFConfig`/`UKFConfig` (see
-`FilterCoreConfig.state_mode`). 2D camera with 3D accelerometer.
+The default `state_mode` for `EKFConfig`, YAML sessions, and the command line. 2D
+camera with a 6-axis IMU on the head. The UKF cannot run it.
+
+```
+State vector: [x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az]
+
+Indices:
+- pos_idx: (0, 1)
+- vel_idx: (2, 3)
+- heading_idx: (4, 5, 6, 7)   # quaternion; see filter_common.state_yaw for the yaw
+- bias_gyro_idx: (8, 9, 10)
+- bias_accel_idx: (11, 12, 13)
+```
+
+**Use when:** You have all six IMU channels, `[ω_x, ω_y, ω_z, f_x, f_y, f_z]`. The
+filter follows the tilt of the head and uses the accelerometer to find which way is
+down, not to move the animal. With 3 channels, `[ω_z, f_x, f_y]`, use `"2d_full"`.
+
+### `"2d_cam_3d_imu"` (10D)
+
+2D camera with 3D accelerometer. The default for `UKFConfig`.
 
 ```
 State vector: [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az]

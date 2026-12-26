@@ -65,7 +65,7 @@ def test_ekf_zupt_waits_for_vision_context_with_auto_initialized_dropout() -> No
     mask = np.ones(t_cam.shape[0], dtype=bool)
 
     result_no_zupt = extended_kalman_filter(
-        EKFConfig(enable_zupt=False, led_distance=0.04),
+        EKFConfig(state_mode="2d_cam_3d_imu", enable_zupt=False, led_distance=0.04),
         t_imu,
         u_imu,
         t_cam,
@@ -75,6 +75,7 @@ def test_ekf_zupt_waits_for_vision_context_with_auto_initialized_dropout() -> No
     )
     result_with_zupt = extended_kalman_filter(
         EKFConfig(
+            state_mode="2d_cam_3d_imu",
             enable_zupt=True,
             led_distance=0.04,
             zupt_velocity_threshold=0.05,

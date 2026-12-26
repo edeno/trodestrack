@@ -49,6 +49,7 @@ def test_stationary_bias_unobservable() -> None:
 
     # EKF config with very slow bias drift
     ekf_config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         process_noise_pos=0.02,
         process_noise_vel=2.0,
         process_noise_heading=0.02,
@@ -132,6 +133,7 @@ def test_circular_bias_converges() -> None:
 
     # EKF config with reasonable bias drift
     ekf_config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         process_noise_pos=0.02,
         process_noise_vel=2.0,
         process_noise_heading=0.02,
@@ -220,6 +222,7 @@ def test_straight_line_lateral_bias_unobservable() -> None:
 
     # EKF config
     ekf_config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         process_noise_pos=0.02,
         process_noise_vel=2.0,
         process_noise_heading=0.02,
