@@ -759,10 +759,12 @@ def update_step(
             return updated, log_lik, FrameRejection(camera_rejected, jnp.asarray(False))
 
         use_heading = heading_model.use_measurement(frame_idx) & ~camera_rejected
-        with_heading, heading_nis, heading_log_lik = update_heading(
+        with_heading, heading_log_lik = update_heading(
             updated, heading_model, frame_idx, use_heading, layout=layout
         )
-        heading_rejected = use_heading & is_outlier(heading_nis, 1)
+        heading_rejected = use_heading & is_outlier(
+            heading_model.squared_distance(updated, frame_idx), 1
+        )
         updated, heading_log_lik = keep_unless(
             heading_rejected,
             (with_heading, heading_log_lik),
@@ -784,7 +786,7 @@ def update_heading(
     observation_is_valid: bool | jnp.ndarray,
     *,
     layout: StateLayout,
-) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
+) -> tuple[EKFState, jnp.ndarray]:
     """Apply 1D heading pseudo-measurement update using heading model.
 
     Parameters
@@ -804,8 +806,6 @@ def update_heading(
     -------
     state : EKFState
         Updated state.
-    nis : jnp.ndarray
-        Normalized innovation squared (scalar), zero if not updated.
     log_likelihood : jnp.ndarray
         Heading measurement log-likelihood (scalar), zero if not updated.
 
@@ -818,18 +818,18 @@ def update_heading(
 
     def no_update(
         state_in: EKFState,
-    ) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
+    ) -> tuple[EKFState, jnp.ndarray]:
         zero = jnp.array(0.0, dtype=state_in.mean.dtype)
-        return state_in, zero, zero
+        return state_in, zero
 
     def do_update(
         state_in: EKFState,
-    ) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
+    ) -> tuple[EKFState, jnp.ndarray]:
         use_heading = heading_model.use_measurement(frame_idx)
 
         def apply_update(
             state_valid: EKFState,
-        ) -> tuple[EKFState, jnp.ndarray, jnp.ndarray]:
+        ) -> tuple[EKFState, jnp.ndarray]:
             m, P = state_valid.mean, state_valid.cov
 
             # Get heading prediction from model
@@ -869,7 +869,7 @@ def update_heading(
             nis = innov**2 / S_scalar
             log_lik = -0.5 * (jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + nis)
 
-            return EKFState(m_upd, P_upd), nis, log_lik
+            return EKFState(m_upd, P_upd), log_lik
 
         return lax.cond(use_heading, apply_update, no_update, state_in)
 

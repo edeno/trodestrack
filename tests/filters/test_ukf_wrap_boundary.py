@@ -134,7 +134,7 @@ def test_update_heading_variance_reduction_independent_of_wrap():
     for label, theta in [("far_from_wrap", 0.0), ("at_wrap", float(np.pi))]:
         prior = _make_state(theta)
         model = _heading_model_for_theta(theta, config)
-        posterior, _, _loglik = update_heading(
+        posterior, _loglik = update_heading(
             state=prior,
             heading_model=model,
             frame_idx=0,
@@ -175,7 +175,7 @@ def test_update_heading_posterior_finite_at_wrap():
     )
     prior = _make_state(float(np.pi))
     model = _heading_model_for_theta(float(np.pi), config)
-    posterior, *_ = update_heading(
+    posterior, _ = update_heading(
         state=prior,
         heading_model=model,
         frame_idx=0,

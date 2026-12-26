@@ -225,6 +225,29 @@ def test_implausible_heading_does_not_discard_the_position(
     assert abs(yaw[0]) < 1e-4
 
 
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_heading_within_led_position_noise_is_not_an_outlier(
+    run_filter, config_class, state_mode
+) -> None:
+    """LEDs 4 cm apart that are each off by 5 mm turn the heading by 0.18 rad.
+
+    A smaller heading noise only says how much weight the heading gets.
+    """
+    heading = np.array([0.3])
+    config = config_class(
+        state_mode=state_mode,
+        led_distance=SPACING,
+        measurement_noise_pos=0.005**2,
+        measurement_noise_heading=0.02**2,
+        use_mahalanobis_gating=True,
+    )
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.02**2)
+
+    _, _, yaw, _ = _run(run_filter, config, *_leds(np.zeros((1, 2)), heading), prior)
+
+    assert yaw[0] == pytest.approx(0.5 * heading[0], rel=0.03)
+
+
 @pytest.mark.parametrize("dof", [1, 2, 4])
 @pytest.mark.parametrize("probability", [0.95, 0.975, 0.99, 0.997])
 def test_gate_thresholds_match_the_chi2_distribution(

@@ -26,6 +26,7 @@ from jax import jacfwd
 
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
+    FilterState,
     confidence_to_R_diagonal,
     prepare_heading_measurement,
     state_yaw,
@@ -249,13 +250,50 @@ class HeadingPseudoModel:
 
         # Compute heading measurement on-demand
         _, R_heading, _ = prepare_heading_measurement(z_led1, z_led2, self.config)
-        if self.conf_all is not None:
-            noise_scale = confidence_to_R_diagonal(
-                self.conf_all[frame_idx], base=1.0, size=4
-            )
-            R_heading = R_heading * jnp.mean(noise_scale)
 
-        return jnp.array([[R_heading]])
+        return jnp.array([[R_heading * self._confidence_noise_scale(frame_idx)]])
+
+    def _confidence_noise_scale(self, frame_idx: int) -> jnp.ndarray | float:
+        """Return how much LED confidence inflates the separation noise."""
+        if self.conf_all is None:
+            return 1.0
+        return jnp.mean(
+            confidence_to_R_diagonal(self.conf_all[frame_idx], base=1.0, size=4)
+        )
+
+    def squared_distance(self, state: FilterState, frame_idx: int) -> jnp.ndarray:
+        """Return how implausible the measured heading is, for outlier rejection.
+
+        Parameters
+        ----------
+        state : FilterState
+            State with mean ``(n,)`` and covariance ``(n, n)``.
+        frame_idx : int
+            Frame index.
+
+        Returns
+        -------
+        jnp.ndarray
+            Squared Mahalanobis distance (scalar), χ²-distributed with one degree
+            of freedom if the state and the noise settings are right.
+
+        Notes
+        -----
+        The noise is at least what ``measurement_noise_pos`` implies for LEDs this
+        far apart. A smaller ``measurement_noise_heading`` gives the heading more
+        weight, but does not make ordinary LED noise an outlier.
+        """
+        separation = self.z_led2_all[frame_idx] - self.z_led1_all[frame_idx]
+        led_noise = (
+            2.0
+            * self.config.measurement_noise_pos
+            * self._confidence_noise_scale(frame_idx)
+            / jnp.sum(separation**2)
+        )
+        noise = jnp.maximum(self.meas_cov(frame_idx)[0, 0], led_noise)
+        H = self.jacobian(state.mean)
+        innovation = self.innovation(frame_idx, self.predict(state.mean))[0]
+        return innovation**2 / ((H @ state.cov @ H.T)[0, 0] + noise)
 
     def use_measurement(self, frame_idx: int) -> jnp.ndarray:
         """Return whether the heading pseudo-measurement should be applied."""

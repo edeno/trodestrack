@@ -257,7 +257,7 @@ def test_heading_update_respects_camera_mask() -> None:
 
     # Dropout: validity flag False but LED arrays still contain finite values
     heading_model = make_heading_model(z_led1, z_led2, config)
-    state_dropout, _, log_lik_dropout = update_heading(
+    state_dropout, log_lik_dropout = update_heading(
         state,
         heading_model,
         frame_idx=0,
@@ -266,7 +266,7 @@ def test_heading_update_respects_camera_mask() -> None:
     )
 
     # Valid observation should adjust the heading estimate
-    state_valid, _, log_lik_valid = update_heading(
+    state_valid, log_lik_valid = update_heading(
         state,
         heading_model,
         frame_idx=0,
@@ -314,7 +314,7 @@ def test_invalid_heading_geometry_is_exact_noop_with_large_covariance() -> None:
         cov=jnp.eye(8) * 1e9,
     )
 
-    updated_state, _, log_lik = update_heading(
+    updated_state, log_lik = update_heading(
         state,
         heading_model,
         frame_idx=0,
@@ -347,7 +347,7 @@ def test_heading_update_handles_unknown_led_distance() -> None:
     )
 
     heading_model = make_heading_model(z_led1, z_led2, config)
-    updated_state, _, log_lik = update_heading(
+    updated_state, log_lik = update_heading(
         state,
         heading_model,
         frame_idx=0,

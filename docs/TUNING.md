@@ -450,6 +450,8 @@ hard-rejecting.
 **What is judged:** The LED center is judged first. If it is rejected, nothing from
 that frame is used. Otherwise the heading is judged on its own, so swapped labels
 cost a frame its heading but not its position.
+A heading is never rejected for being off by what `measurement_noise_pos` and the
+LED spacing already allow, however small `measurement_noise_heading` is.
 
 **Configuration:**
 
