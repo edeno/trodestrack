@@ -293,7 +293,10 @@ def test_ukf_circular_motion_bias_convergence(sim_config, ukf_config):
 
     # Run UKF
     result = unscented_kalman_filter(
-        ukf_config=ukf_config,
+        # Two LEDs 4 cm apart, each with 5 mm of noise
+        ukf_config=replace(
+            ukf_config, measurement_noise_heading=2 * 0.005**2 / 0.04**2
+        ),
         t_imu=sim_out["t_imu"],
         U_imu=sim_out["U_imu"],
         t_cam=sim_out["t_cam_exp"],

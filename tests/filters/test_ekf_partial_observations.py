@@ -59,7 +59,7 @@ def test_update_both_leds_valid(ekf_config, initial_state):
     mask = True
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -89,7 +89,7 @@ def test_update_only_led1_valid(ekf_config, initial_state):
     mask = True
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -118,7 +118,7 @@ def test_update_only_led2_valid(ekf_config, initial_state):
     mask = True
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -146,7 +146,7 @@ def test_update_no_leds_valid(ekf_config, initial_state):
     mask = True
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -169,7 +169,7 @@ def test_update_partial_coordinate_nan_skips_measurement(ekf_config, initial_sta
     z_led2 = jnp.array([jnp.nan, 1.0])
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -191,7 +191,7 @@ def test_update_mask_false(ekf_config, initial_state):
     mask = False
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -219,7 +219,7 @@ def test_update_covariance_reduction_dual_vs_single():
     z_led1_dual = jnp.array([0.98, 1.0])
     z_led2_dual = jnp.array([1.02, 1.0])
     camera_model_dual = make_camera_model(z_led1_dual, z_led2_dual, config)
-    state_dual, _ = update_step(
+    state_dual, *_ = update_step(
         state,
         camera_model_dual,
         frame_idx=0,
@@ -232,7 +232,7 @@ def test_update_covariance_reduction_dual_vs_single():
     z_led1_single = jnp.array([1.0, 1.0])
     z_led2_single = jnp.array([jnp.nan, jnp.nan])
     camera_model_single = make_camera_model(z_led1_single, z_led2_single, config)
-    state_single, _ = update_step(
+    state_single, *_ = update_step(
         state,
         camera_model_single,
         frame_idx=0,
@@ -262,7 +262,7 @@ def test_update_no_extreme_artifacts(ekf_config, initial_state):
     mask = True
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, _ = update_step(
+    state_upd, *_ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,

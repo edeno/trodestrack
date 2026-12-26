@@ -219,7 +219,7 @@ def test_update_step_heading_reduction_independent_of_wrap():
     for label, theta in [("far_from_wrap", 0.0), ("at_wrap", float(np.pi))]:
         prior = _make_state(theta)
         camera_model = _camera_model_for_theta(theta, config)
-        posterior, _loglik = update_step(
+        posterior, _loglik, _ = update_step(
             state=prior,
             camera_model=camera_model,
             frame_idx=0,

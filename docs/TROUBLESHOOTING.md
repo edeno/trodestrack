@@ -360,23 +360,23 @@ cfg = EKFConfig(
 
 ### LED Swap Jumps
 
-**Symptom:** Position estimate jumps discontinuously when front/back LEDs are swapped.
+**Symptom:** Heading flips by 180° when front/back LEDs are swapped.
 
 #### Root Cause
 
 The filter itself does **not** infer persistent LED identity swaps from its
-state. Mahalanobis gating on the dual-LED residual absorbs single-frame swaps,
-but if the front/back identities stay swapped across frames the swapped pair can
-become a self-consistent measurement and the filter accepts it as truth —
-heading flips 180°. Use config-driven pre-filter LED identity correction
+state. With Mahalanobis gating on, the heading is judged separately from the LED
+center, so a brief swap is ignored and does not move the position. A swap that
+lasts longer than about 1.5 s (0.5 s in the UKF) is taken for a real turn, and the
+heading flips by 180°. Use config-driven pre-filter LED identity correction
 (`led_identity.mode: auto`) before running the EKF/UKF. If the whole session is
 globally reversed, set `led_identity.initial_state: swapped`; continuity alone
 cannot identify that global convention. Swaps lasting more than about 20
 seconds may be left alone unless you lower `led_identity.swap_cost_per_s`, because from LED
 motion they look the same as a tracking error followed by correct labels.
 Wall reflections can still create local identity mistakes even with pre-filter
-identity correction; keep Mahalanobis gating/outlier rejection enabled for those
-frames.
+identity correction. Mahalanobis gating ignores brief ones; mask long ones before
+filtering. See its limits in the tuning guide before turning it on for config runs.
 
 #### Diagnostic Steps
 
@@ -410,7 +410,7 @@ cfg = EKFConfig(
 ```python
 cfg = EKFConfig(
     use_mahalanobis_gating=True,
-    mahalanobis_threshold_prob=0.997  # Tight gate
+    mahalanobis_threshold_prob=0.997  # Rejects ~0.3% of good measurements
 )
 ```
 

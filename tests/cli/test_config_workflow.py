@@ -398,6 +398,9 @@ def test_filter_config_writes_camera_arrays_and_npz_bundle(tmp_path: Path) -> No
         "marginal_loglik",
     }
     assert bundle["filtered_means"].shape == (16, 5)
+    for name in ("usable_vision_mask", "camera_rejected", "heading_rejected"):
+        assert bundle[name].dtype == bool
+        assert bundle[name].shape == (16,)
 
 
 def test_smooth_config_npz_bundle_includes_smoother(tmp_path: Path) -> None:

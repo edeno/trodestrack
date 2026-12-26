@@ -26,6 +26,9 @@ from jax import jacfwd
 
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
+    FilterState,
+    chi2_threshold,
+    confidence_to_R_diagonal,
     prepare_heading_measurement,
     state_yaw,
     wrap_angle,
@@ -51,6 +54,9 @@ class HeadingPseudoModel:
         LED1 positions (T, 2) [x, y] in meters. Use NaN for invalid frames.
     z_led2_all : jnp.ndarray
         LED2 positions (T, 2) [x, y] in meters. Use NaN for invalid frames.
+    conf_all : jnp.ndarray | None, default None
+        Confidence scores (T, 4) [x1, y1, x2, y2] in [0, 1]. Heading noise grows
+        with the mean of their inverses, as the noise of the LED separation does.
 
     Attributes
     ----------
@@ -71,6 +77,12 @@ class HeadingPseudoModel:
         Return heading measurement noise R (possibly gated).
     innovation(frame_idx, meas_pred)
         Compute angle-wrapped innovation (z_heading - predicted_heading).
+    use_measurement(frame_idx)
+        Return whether the pair shows a heading.
+    squared_distance(state, frame_idx)
+        Return how implausible the measured heading is.
+    leds_too_far_apart(frame_idx)
+        Return whether the pair is wider than LED noise can explain.
     subspace(frame_idx)
         Return identity selector (1, 1) - not applicable for heading.
 
@@ -118,6 +130,7 @@ class HeadingPseudoModel:
         layout: StateLayout,
         z_led1_all: jnp.ndarray,
         z_led2_all: jnp.ndarray,
+        conf_all: jnp.ndarray | None = None,
     ) -> None:
         """Initialize heading pseudo-measurement model with preallocated arrays.
 
@@ -136,6 +149,8 @@ class HeadingPseudoModel:
             LED1 positions (T, 2) [x, y] in meters.
         z_led2_all : jnp.ndarray
             LED2 positions (T, 2) [x, y] in meters.
+        conf_all : jnp.ndarray | None
+            Confidence scores (T, 4) or None for uniform confidence.
         """
         # Shape gate: ``meas_cov`` / ``use_measurement`` / ``innovation``
         # index the frame arrays by ``frame_idx``. JAX silently clamps
@@ -155,6 +170,11 @@ class HeadingPseudoModel:
                 "z_led1_all and z_led2_all must share shape (n_time, 2); "
                 f"got z_led1_all={z_led1_arr.shape}, z_led2_all={z_led2_arr.shape}."
             )
+        if conf_all is not None and jnp.shape(conf_all) != (z_led1_arr.shape[0], 4):
+            raise ValueError(
+                "conf_all must have shape (n_time, 4) matching z_led1_all; got "
+                f"{jnp.shape(conf_all)} for n_time={z_led1_arr.shape[0]}."
+            )
 
         self.config = config
         self.layout = layout
@@ -162,6 +182,7 @@ class HeadingPseudoModel:
         # Preallocated arrays (JAX-traceable)
         self.z_led1_all = z_led1_all
         self.z_led2_all = z_led2_all
+        self.conf_all = conf_all
 
     @property
     def meas_dim(self) -> int:
@@ -233,6 +254,7 @@ class HeadingPseudoModel:
         - Valid observations: R ≈ 0.05² (small, enables update)
         - Invalid observations: R = 1e6 (large, gates update)
         - Adaptive scaling: R *= (expected/observed)² if enabled
+        - Confidence scaling: R *= mean(1 / confidence)
         - Computed on-demand from LED arrays via prepare_heading_measurement()
         """
         z_led1 = self.z_led1_all[frame_idx]
@@ -241,7 +263,77 @@ class HeadingPseudoModel:
         # Compute heading measurement on-demand
         _, R_heading, _ = prepare_heading_measurement(z_led1, z_led2, self.config)
 
-        return jnp.array([[R_heading]])
+        return jnp.array([[R_heading * self._confidence_noise_scale(frame_idx)]])
+
+    def _confidence_noise_scale(self, frame_idx: int) -> jnp.ndarray | float:
+        """Return how much LED confidence inflates the separation noise."""
+        if self.conf_all is None:
+            return 1.0
+        return jnp.mean(
+            confidence_to_R_diagonal(self.conf_all[frame_idx], base=1.0, size=4)
+        )
+
+    def _separation(self, frame_idx: int) -> tuple[jnp.ndarray, jnp.ndarray | float]:
+        """Return LED2 - LED1 ``(2,)`` (m) and the noise variance per axis (m²)."""
+        separation = self.z_led2_all[frame_idx] - self.z_led1_all[frame_idx]
+        noise_pos = self.config.measurement_noise_pos
+        return separation, 2.0 * noise_pos * self._confidence_noise_scale(frame_idx)
+
+    def squared_distance(self, state: FilterState, frame_idx: int) -> jnp.ndarray:
+        """Return how implausible the measured heading is, for outlier rejection.
+
+        Parameters
+        ----------
+        state : FilterState
+            State with mean ``(n,)`` and covariance ``(n, n)``.
+        frame_idx : int
+            Frame index.
+
+        Returns
+        -------
+        jnp.ndarray
+            Squared Mahalanobis distance (scalar), χ²-distributed with one degree
+            of freedom if the state and the noise settings are right.
+
+        Notes
+        -----
+        The noise is at least what ``measurement_noise_pos`` implies for LEDs this
+        far apart. A smaller ``measurement_noise_heading`` gives the heading more
+        weight, but does not make ordinary LED noise an outlier.
+        """
+        separation, separation_noise = self._separation(frame_idx)
+        led_noise = separation_noise / jnp.sum(separation**2)
+        noise = jnp.maximum(self.meas_cov(frame_idx)[0, 0], led_noise)
+        H = self.jacobian(state.mean)
+        innovation = self.innovation(frame_idx, self.predict(state.mean))[0]
+        return innovation**2 / ((H @ state.cov @ H.T)[0, 0] + noise)
+
+    def leds_too_far_apart(self, frame_idx: int) -> jnp.ndarray:
+        """Return whether the pair is wider than LED noise can explain.
+
+        A tilted head brings the LEDs closer together in the image but never
+        further apart, so one of them is then probably a reflection.
+
+        Parameters
+        ----------
+        frame_idx : int
+            Frame index.
+
+        Returns
+        -------
+        jnp.ndarray
+            Boolean scalar, False if an LED is missing. True needs a spacing beyond
+            ``led_distance_tolerance`` and beyond what ``measurement_noise_pos``
+            allows at ``mahalanobis_threshold_prob``.
+        """
+        if self.config.led_distance is None:
+            return jnp.asarray(False)
+        separation, noise = self._separation(frame_idx)
+        excess = jnp.linalg.norm(separation) - self.config.led_distance
+        threshold = chi2_threshold(1, self.config.mahalanobis_threshold_prob)
+        return (
+            excess > self.config.led_distance_tolerance * self.config.led_distance
+        ) & (excess**2 > threshold * noise)
 
     def use_measurement(self, frame_idx: int) -> jnp.ndarray:
         """Return whether the heading pseudo-measurement should be applied."""

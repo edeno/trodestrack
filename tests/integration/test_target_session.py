@@ -107,8 +107,8 @@ def get_production_ekf_config(**overrides: float | int | bool) -> EKFConfig:
         process_noise_gyro_bias=7.6e-07,  # MPU-9250: realistic gyro bias RW density
         process_noise_accel_bias=2.4e-09,  # MPU-9250: realistic accel bias RW density
         measurement_noise_pos=0.005**2,
-        measurement_noise_heading=0.8
-        ** 2,  # Increased to 0.8² (~46°) for realistic LED heading noise with swaps
+        # Heading noise of two LEDs 4 cm apart, each with 5 mm of noise (~10°)
+        measurement_noise_heading=2 * 0.005**2 / 0.04**2,
         imu_gyro_noise_density=0.000175,  # MPU-9250: 0.01 °/s/√Hz
         imu_accel_noise_density=0.001961,  # MPU-9250: 0.2 mg/√Hz
         damping_coeff=0.4,

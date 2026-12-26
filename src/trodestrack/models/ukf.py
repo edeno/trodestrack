@@ -26,6 +26,7 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import ClassVar, NamedTuple
 
 import jax
@@ -36,14 +37,17 @@ from jax import Array, lax, tree_util, vmap
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
     FilterState,
+    FrameRejection,
     ImuSteps,
+    RejectionRuns,
     camera_stationary_zupt_gate_2d,
-    chi2_threshold,
     compute_imu_steps,
+    doubt_rejected_state,
     dynamics_function,
     estimate_led_spacing,
     imu_stationary_zupt_gate,
     initialize_state,
+    led_center_transform,
     symmetrize,
     update_zupt,
     update_zupt_visual_context,
@@ -51,9 +55,13 @@ from trodestrack.models.filter_common import (
     validate_imu_input_shape,
     validate_initial_state,
     validate_timestamps,
+    warn_if_led_distance_is_implausible,
     wrap_angle,
 )
-from trodestrack.models.filter_update import ukf_projected_update
+from trodestrack.models.filter_update import (
+    finish_camera_update,
+    ukf_projected_update,
+)
 from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.sensors.camera_position import CameraPositionModel
 from trodestrack.models.sensors.event_location import (
@@ -264,6 +272,14 @@ class UKFResult(NamedTuple):
         Auto-detected LED spacing (m), or None if explicitly provided.
     usable_vision_mask : jnp.ndarray | None
         Boolean mask of camera frames with at least one finite LED observation.
+    camera_rejected : jnp.ndarray | None
+        Frames ``(N_cam,)`` whose LEDs the outlier check rejected, all False if it
+        is off. Also False without camera data; see ``usable_vision_mask``. The next
+        prediction starts from a widened state, which is not stored.
+    heading_rejected : jnp.ndarray | None
+        Frames ``(N_cam,)`` whose heading alone the outlier check rejected. False
+        does not mean that the heading was used: frames with a single LED or an
+        implausible LED spacing have none.
     """
 
     filtered_means: jnp.ndarray  # (N_cam, n)
@@ -273,6 +289,8 @@ class UKFResult(NamedTuple):
     marginal_loglik: float
     estimated_led_distance: float | None
     usable_vision_mask: jnp.ndarray | None = None
+    camera_rejected: jnp.ndarray | None = None
+    heading_rejected: jnp.ndarray | None = None
 
 
 # =============================================================================
@@ -512,8 +530,10 @@ def update_step(
     frame_idx: int,
     observation_is_valid: bool,
     config: UKFConfig,
-) -> tuple[UKFState, float]:
-    """UKF measurement update using camera model.
+    *,
+    heading_model: HeadingPseudoModel | None = None,
+) -> tuple[UKFState, jnp.ndarray, FrameRejection]:
+    """Update the state with one camera frame, or reject the frame.
 
     Parameters
     ----------
@@ -527,119 +547,117 @@ def update_step(
         Observation validity flag.
     config : UKFConfig
         UKF configuration.
+    heading_model : HeadingPseudoModel | None
+        If given and enabled, an LED pair is used as its center and its heading
+        instead of as two positions.
 
     Returns
     -------
-    tuple[UKFState, float]
-        Updated state and log-likelihood.
+    state : UKFState
+        Updated state, or the predicted one if the frame was not used.
+    log_likelihood : jnp.ndarray
+        Log-likelihood of the frame (scalar), zero if it was not used.
+    rejection : FrameRejection
+        What the Mahalanobis gate rejected.
 
     Notes
     -----
     Uses the MeasurementModel protocol and generic ukf_projected_update() primitive
     to handle 4D→2D projection for single-LED observations.
+
+    Pass ``heading_model`` instead of calling ``update_heading`` afterwards, which
+    would use the heading twice. Recovery from repeated rejections is done by the
+    filter loop, not here.
     """
-    m_pred, P_pred = state.mean, state.cov
+    both_leds, only_led1, only_led2, _ = camera_model.subspace(frame_idx)
+    has_led = jnp.asarray(observation_is_valid, dtype=bool) & (
+        both_leds | only_led1 | only_led2
+    )
+    if heading_model is not None and not heading_model.config.use_heading_measurement:
+        heading_model = None
+    use_center = both_leds & (heading_model is not None)
 
-    # If no valid observation, return prediction unchanged
-    def no_update(m, P):
-        return UKFState(mean=m, cov=P), 0.0
+    def no_update(prior: UKFState) -> tuple[UKFState, jnp.ndarray, FrameRejection]:
+        return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection.none()
 
-    # If valid observation, perform update
-    def do_update(m, P):
-        # Get LED validity from camera model
-        both_leds, only_led1, only_led2, _ = camera_model.subspace(frame_idx)
-        led1_valid = both_leds | only_led1
-        led2_valid = both_leds | only_led2
+    def do_update(prior: UKFState) -> tuple[UKFState, jnp.ndarray, FrameRejection]:
+        m_in, P_in = prior
+        n = len(m_in)
 
-        # If no valid LEDs, skip update
-        def no_leds_update(m_in, P_in):
-            return UKFState(mean=m_in, cov=P_in), 0.0
+        # Confidence-scaled measurement noise
+        R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
+        transform, R_diag = led_center_transform(R_diag, use_center)
 
-        # If at least one LED valid, perform unscented update
-        def do_leds_update(m_in, P_in):
-            n = len(m_in)
+        # Compute UKF parameters
+        lamb = config.alpha**2 * (n + config.kappa) - n
+        w_mean, w_cov = compute_weights(n, config.alpha, config.beta, lamb)
 
-            # Compute UKF parameters
-            lamb = config.alpha**2 * (n + config.kappa) - n
-            w_mean, w_cov = compute_weights(n, config.alpha, config.beta, lamb)
+        # Generate sigma points
+        sigmas = compute_sigma_points(m_in, P_in, n, lamb)
 
-            # Generate sigma points
-            sigmas = compute_sigma_points(m_in, P_in, n, lamb)
+        # Transform sigma points through camera model prediction
+        sigmas_camera = vmap(camera_model.predict)(sigmas)  # (2n+1, 4)
+        z_pred = jnp.tensordot(w_mean, sigmas_camera, axes=1)
+        meas_deviations = (sigmas_camera - z_pred) @ transform.T
 
-            # Transform sigma points through camera model prediction
-            sigmas_meas = vmap(camera_model.predict)(sigmas)  # (2n+1, meas_dim)
+        # Innovation covariance S. It is the full 4×4 covariance before
+        # projection; ukf_projected_update handles exact 2D statistics.
+        S = jnp.tensordot(
+            w_cov, _outer_product_batch(meas_deviations, meas_deviations), axes=1
+        ) + jnp.diag(R_diag)
 
-            # Reconstruct predicted observation
-            z_pred = jnp.tensordot(w_mean, sigmas_meas, axes=1)
+        # Compute cross-covariance between state and observations
+        state_deviations = sigmas - m_in
+        P_cross = jnp.tensordot(
+            w_cov, _outer_product_batch(state_deviations, meas_deviations), axes=1
+        )
 
-            # Compute innovation covariance S
-            meas_deviations = sigmas_meas - z_pred
-            S = jnp.tensordot(
-                w_cov, _outer_product_batch(meas_deviations, meas_deviations), axes=1
-            )
+        # Get innovation from camera model (handles NaN → zero residual)
+        innovation = transform @ camera_model.innovation(frame_idx, z_pred)
 
-            # Add measurement noise R from camera model (confidence-scaled)
-            R = camera_model.meas_cov(frame_idx)
-            S = S + R
+        updated, nis, log_lik = ukf_projected_update(
+            prior,
+            innovation,
+            S,
+            P_cross,
+            both_leds & ~use_center,
+            only_led1 | use_center,  # the center sits in LED1's slot
+            only_led2,
+        )
+        dof = jnp.where(both_leds & ~use_center, 4, 2)
 
-            # Compute cross-covariance between state and observations
-            state_deviations = sigmas - m_in
-            P_cross = jnp.tensordot(
-                w_cov, _outer_product_batch(state_deviations, meas_deviations), axes=1
-            )
+        knows_heading = jnp.asarray(True)
+        if heading_model is not None:
+            # Wrapped sigma points cannot express a yaw variance above π² / (n + λ).
+            # Close to that the heading is unknown, and any measured one is plausible.
+            h_idx = get_heading_index(heading_model.layout)
+            knows_heading = (n + lamb) * P_in[h_idx, h_idx] < 0.9 * jnp.pi**2
+        return finish_camera_update(
+            prior,
+            updated,
+            nis,
+            log_lik,
+            config,
+            dof=dof,
+            both_leds=both_leds,
+            heading_model=heading_model,
+            frame_idx=frame_idx,
+            update_heading=partial(update_heading, config=config),
+            knows_heading=knows_heading,
+        )
 
-            # Get innovation from camera model (handles NaN → zero residual)
-            innovation = camera_model.innovation(frame_idx, z_pred)
-
-            # S is the full 4×4 covariance before projection; ukf_projected_update
-            # handles exact 2D statistics for single-LED cases.
-            # Call generic UKF projected update primitive
-            state_upd, nis, log_lik = ukf_projected_update(
-                UKFState(mean=m_in, cov=P_in),
-                innovation,
-                S,
-                P_cross,
-                both_leds,
-                only_led1,
-                only_led2,
-            )
-
-            # Mahalanobis gating
-            def apply_gating():
-                """Apply Mahalanobis gating to reject outliers."""
-                dof = lax.cond(both_leds, lambda: 4, lambda: 2)
-                threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
-
-                def accept():
-                    return state_upd, log_lik
-
-                def reject():
-                    return UKFState(mean=m_in, cov=P_in), 0.0
-
-                nis_safe = jnp.where(jnp.isfinite(nis), nis, jnp.inf)
-                return lax.cond(nis_safe < threshold, accept, reject)
-
-            def skip_gating():
-                return state_upd, log_lik
-
-            return lax.cond(config.use_mahalanobis_gating, apply_gating, skip_gating)
-
-        # Conditional update based on LED availability
-        return lax.cond(led1_valid | led2_valid, do_leds_update, no_leds_update, m, P)
-
-    # Conditional update based on validity flag
-    return lax.cond(observation_is_valid, do_update, no_update, m_pred, P_pred)
+    return lax.cond(has_led, do_update, no_update, state)
 
 
 def update_heading(
     state: UKFState,
     heading_model: HeadingPseudoModel,
     frame_idx: int,
-    observation_is_valid: bool,
+    observation_is_valid: bool | jnp.ndarray,
     config: UKFConfig,
     *,
     layout: StateLayout,
-) -> tuple[UKFState, float]:
+) -> tuple[UKFState, jnp.ndarray]:
     """Apply 1D heading pseudo-measurement update using heading model.
 
     Parameters
@@ -650,7 +668,7 @@ def update_heading(
         Heading measurement model with preallocated frame data.
     frame_idx : int
         Current frame index.
-    observation_is_valid : bool
+    observation_is_valid : bool | jnp.ndarray
         Camera validity flag (False skips update entirely).
     config : UKFConfig
         UKF configuration (for UKF parameters alpha, beta, kappa).
@@ -659,14 +677,15 @@ def update_heading(
 
     Returns
     -------
-    tuple[UKFState, float]
-        Updated state and heading measurement log-likelihood (scalar).
+    state : UKFState
+        Updated state.
+    log_likelihood : jnp.ndarray
+        Heading measurement log-likelihood (scalar), zero if not updated.
     """
     observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
 
     def no_update(state_in: UKFState) -> tuple[UKFState, jnp.ndarray]:
-        zero = jnp.array(0.0, dtype=state_in.mean.dtype)
-        return state_in, zero
+        return state_in, jnp.array(0.0, dtype=state_in.mean.dtype)
 
     def do_update(state_in: UKFState) -> tuple[UKFState, jnp.ndarray]:
         use_heading = heading_model.use_measurement(frame_idx)
@@ -774,7 +793,7 @@ def _unscented_kalman_filter_impl(
     config_for_filter: UKFConfig,
     layout: StateLayout,
     max_events_per_frame: int,
-) -> tuple[Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
     """Core UKF implementation staged under ``jax.jit``."""
     n_cam = int(t_cam_jax.shape[0])
 
@@ -795,6 +814,7 @@ def _unscented_kalman_filter_impl(
         layout=layout,
         z_led1_all=Z_cam_led1_jax,
         z_led2_all=Z_cam_led2_jax,
+        conf_all=conf_cam_jax,
     )
 
     event_model = EventLocationModel(
@@ -813,6 +833,7 @@ def _unscented_kalman_filter_impl(
             has_seen_vision_prev,
             stationary_context_prev,
             stationary_context_age_prev,
+            rejection_runs_prev,
         ) = carry
 
         # Check if this frame has usable vision for blackout-aware Q scaling.
@@ -852,24 +873,20 @@ def _unscented_kalman_filter_impl(
         # Use lax.cond to handle first frame
         state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
 
-        # Position measurement update (returns state and log-likelihood)
-        state_after_pos, log_lik_pos = update_step(
+        # Camera update: LED center, then heading
+        state_after_camera, log_lik_camera, rejection = update_step(
             state_pred,
             camera_model,
             t_idx,
             mask_cam_jax[t_idx],
             config_for_filter,
+            heading_model=heading_model,
         )
 
-        # Heading measurement update (sequential after position)
-        # Only applied if use_heading_measurement=True (gated via large R otherwise)
-        state_after_heading, log_lik_heading = update_heading(
-            state_after_pos,
-            heading_model,
-            t_idx,
-            mask_cam_jax[t_idx],
-            config_for_filter,
-            layout=layout,
+        rejection_runs = rejection_runs_prev.after(
+            rejection,
+            has_led=frame_has_led,
+            has_heading=heading_model.use_measurement(t_idx),
         )
 
         has_seen_vision_next = has_seen_vision_prev | frame_has_led
@@ -902,9 +919,12 @@ def _unscented_kalman_filter_impl(
 
         # Zero-velocity update (reuse shared implementation for parity)
         state_after_zupt, log_lik_zupt = update_zupt(
-            state_after_heading,
+            state_after_camera,
             config_for_filter,
-            active=has_seen_vision_next & imu_stationary & stationary_context_next,
+            active=has_seen_vision_next
+            & imu_stationary
+            & stationary_context_next
+            & (rejection_runs.camera == 0),
             layout=layout,
         )
 
@@ -915,7 +935,7 @@ def _unscented_kalman_filter_impl(
             event_source_indices,
         )
 
-        log_lik_k = log_lik_pos + log_lik_heading + log_lik_zupt + log_lik_event
+        log_lik_k = log_lik_camera + log_lik_zupt + log_lik_event
 
         # Store outputs
         outputs = {
@@ -924,15 +944,30 @@ def _unscented_kalman_filter_impl(
             "predicted_mean": state_pred.mean,
             "predicted_cov": state_pred.cov,
             "usable_vision": frame_has_led,
+            "camera_rejected": rejection.camera | rejection.spacing,
+            "heading_rejected": rejection.heading,
         }
+
+        # The stored estimate is the filtered one; only the prediction of the next
+        # frame starts from the widened state.
+        state_next = state_filt
+        if config_for_filter.use_mahalanobis_gating:
+            state_next = doubt_rejected_state(
+                state_filt,
+                layout,
+                rejection=rejection,
+                runs=rejection_runs,
+                dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
+            )
 
         # Update carry with accumulated log-likelihood
         carry = (
-            state_filt,
+            state_next,
             log_lik_accum + log_lik_k,
             has_seen_vision_next,
             stationary_context_next,
             stationary_context_age_next,
+            rejection_runs,
         )
 
         return carry, outputs
@@ -947,8 +982,9 @@ def _unscented_kalman_filter_impl(
             config_for_filter.zupt_visual_context_hold_frames + 1,
             dtype=jnp.int32,
         ),
+        RejectionRuns.none(),
     )
-    (_, log_lik_total, _, _, _), outputs = lax.scan(
+    (_, log_lik_total, *_), outputs = lax.scan(
         filter_step, carry_init, jnp.arange(n_cam)
     )
 
@@ -959,6 +995,8 @@ def _unscented_kalman_filter_impl(
         outputs["predicted_cov"],
         log_lik_total,
         outputs["usable_vision"],
+        outputs["camera_rejected"],
+        outputs["heading_rejected"],
     )
 
 
@@ -1105,6 +1143,13 @@ def unscented_kalman_filter(
         config_for_filter = _with_led_distance(ukf_config, estimated_led_distance)
     else:
         config_for_filter = ukf_config
+        warn_if_led_distance_is_implausible(
+            Z_cam_led1_jax,
+            Z_cam_led2_jax,
+            mask_cam_jax,
+            config_for_filter,
+            func_name="unscented_kalman_filter",
+        )
 
     # Initialize state (reuse EKF initialization)
     assert config_for_filter.led_distance is not None, (
@@ -1157,6 +1202,8 @@ def unscented_kalman_filter(
         predicted_covs,
         log_lik_total,
         usable_vision_mask,
+        camera_rejected,
+        heading_rejected,
     ) = _unscented_kalman_filter_jit(
         initial_state,
         jnp.asarray(initial_zupt_context, dtype=bool),
@@ -1183,4 +1230,6 @@ def unscented_kalman_filter(
         marginal_loglik=float(log_lik_total),
         estimated_led_distance=estimated_led_distance,
         usable_vision_mask=usable_vision_mask,
+        camera_rejected=camera_rejected,
+        heading_rejected=heading_rejected,
     )

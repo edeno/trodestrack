@@ -65,7 +65,7 @@ def test_gating_accepts_good_measurement(ekf_config_with_gating, initial_state):
     z_led2 = jnp.array([1.04, 1.0])  # Expected LED2 given 4cm spacing
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config_with_gating)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -92,7 +92,7 @@ def test_gating_rejects_outlier_measurement(ekf_config_with_gating, initial_stat
     z_led2 = jnp.array([5.02, 5.02])
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config_with_gating)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -141,7 +141,7 @@ def test_gating_disabled_accepts_outlier(initial_state):
     z_led2 = jnp.array([5.02, 5.02])
 
     camera_model = make_camera_model(z_led1, z_led2, ekf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -179,7 +179,7 @@ def test_gating_moderate_outlier():
     z_led2 = jnp.array([0.14, 0.1])
 
     camera_model = make_camera_model(z_led1, z_led2, config)
-    state_upd, _ = update_step(
+    state_upd, *_ = update_step(
         state,
         camera_model,
         frame_idx=0,
@@ -212,7 +212,7 @@ def test_gating_with_partial_observations():
     z_led2 = jnp.array([jnp.nan, jnp.nan])
 
     camera_model = make_camera_model(z_led1, z_led2, config)
-    state_upd, _ = update_step(
+    state_upd, *_ = update_step(
         state,
         camera_model,
         frame_idx=0,
@@ -244,7 +244,7 @@ def test_gating_with_confidence_scaling():
     # High confidence: tighter gate (might reject)
     conf_high = jnp.array([0.99, 0.99, 0.99, 0.99])
     camera_model_high = make_camera_model(z_led1, z_led2, config, conf_high)
-    state_high, _ = update_step(
+    state_high, *_ = update_step(
         state,
         camera_model_high,
         frame_idx=0,
@@ -256,7 +256,7 @@ def test_gating_with_confidence_scaling():
     # Low confidence: looser gate (should accept)
     conf_low = jnp.array([0.01, 0.01, 0.01, 0.01])
     camera_model_low = make_camera_model(z_led1, z_led2, config, conf_low)
-    state_low, _ = update_step(
+    state_low, *_ = update_step(
         state,
         camera_model_low,
         frame_idx=0,
@@ -289,7 +289,7 @@ def test_gating_consistency():
     z_led2 = jnp.array([0.09, 0.05])
 
     camera_model = make_camera_model(z_led1, z_led2, config)
-    state1, ll1 = update_step(
+    state1, ll1, _ = update_step(
         state,
         camera_model,
         frame_idx=0,
@@ -297,7 +297,7 @@ def test_gating_consistency():
         config=config,
         layout=LAYOUT_2D_FULL,
     )
-    state2, ll2 = update_step(
+    state2, ll2, _ = update_step(
         state,
         camera_model,
         frame_idx=0,

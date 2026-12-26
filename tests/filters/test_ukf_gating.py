@@ -56,7 +56,7 @@ def test_ukf_gating_rejects_outlier(ukf_config, initial_state):
     z_led2 = jnp.array([5.04, 5.0])
 
     camera_model = make_camera_model(z_led1, z_led2, ukf_config)
-    state_upd, log_lik = update_step(
+    state_upd, log_lik, _ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
@@ -76,7 +76,7 @@ def test_ukf_gating_disabled_accepts_outlier(ukf_config_no_gating, initial_state
     z_led2 = jnp.array([5.04, 5.0])
 
     camera_model = make_camera_model(z_led1, z_led2, ukf_config_no_gating)
-    state_upd, _ = update_step(
+    state_upd, *_ = update_step(
         initial_state,
         camera_model,
         frame_idx=0,
