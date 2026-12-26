@@ -608,10 +608,18 @@ def run_imu_calibration_diagnostics(
     gyro_threshold: float = 0.2,
     camera_smoothing_sigma_s: float = 0.1,
 ) -> ImuCalibrationReport:
-    """Run bias, gravity, yaw-lag, and accel-axis diagnostics."""
+    """Run bias, gravity, yaw-lag, and accel-axis diagnostics.
+
+    ``candidate_lags_s`` applies to the yaw-rate and the accelerometer fits. By
+    default the yaw-rate fit, which checks the clocks, searches up to 5 s either way,
+    and the accelerometer fits search up to 0.5 s.
+    """
 
     if candidate_lags_s is None:
+        yaw_lags_s = np.linspace(-5.0, 5.0, 1001)
         candidate_lags_s = np.linspace(-0.5, 0.5, 101)
+    else:
+        yaw_lags_s = candidate_lags_s
 
     stationary = estimate_stationary_mask(
         t_imu,
@@ -647,7 +655,7 @@ def run_imu_calibration_diagnostics(
         np.asarray(gyro_z, dtype=float) - gyro_bias,
         t_cam,
         heading_rate,
-        candidate_lags_s,
+        yaw_lags_s,
         valid_target=valid_heading,
     )
 

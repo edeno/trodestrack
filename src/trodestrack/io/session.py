@@ -148,6 +148,9 @@ def write_session_diagnostics(
     calibration = session.diagnostics.get("imu_calibration")
     if isinstance(calibration, ImuCalibrationReport):
         report_text = format_imu_calibration_report(calibration) + "\n"
+        clock_check = session.diagnostics.get("imu_clock_check")
+        if clock_check is not None:
+            report_text += f"\n{clock_check}\n"
         mounting = session.diagnostics.get("imu_mounting")
         if isinstance(mounting, ImuMountingEstimate):
             report_text += (
@@ -564,7 +567,12 @@ def _add_imu_calibration_diagnostics(session: PreparedSession) -> PreparedSessio
     diagnostics["imu_calibration_led_identity_applied"] = (
         config.led_identity.mode == "auto"
     )
+    clock_check = _unchecked_clock_notice(report, config)
+    if clock_check is not None:
+        diagnostics["imu_clock_check"] = clock_check
     try:
+        # A clock lag also distorts the estimates of scale and mounting
+        _validate_clock_for_fusion(report, config)
         _validate_mounting_for_fusion(mounting, config)
         _validate_calibration_for_fusion(report, config)
     except ValueError as e:
@@ -791,6 +799,40 @@ def _median_led_distance(led1: np.ndarray, led2: np.ndarray, mask: np.ndarray) -
     return float(np.nanmedian(np.linalg.norm(led2[valid] - led1[valid], axis=1)))
 
 
+def _unchecked_clock_notice(
+    report: ImuCalibrationReport, config: SessionConfig
+) -> str | None:
+    """Explain why the IMU and camera clocks could not be compared, if so."""
+    correlation = report.yaw_rate_fit.correlation
+    if not _uses_imu(config.filter.state_mode) or (
+        correlation >= _MIN_CORRELATION_FOR_LAG
+    ):
+        return None
+    return (
+        "The IMU and camera clocks could not be checked: gyro and LED turns are "
+        f"too weakly related (correlation {correlation:.2f}, needs "
+        f"{_MIN_CORRELATION_FOR_LAG}). Too little turning, noisy or swapped LEDs, or "
+        "clocks more than 5 s apart can cause this."
+    )
+
+
+def _validate_clock_for_fusion(
+    report: ImuCalibrationReport, config: SessionConfig
+) -> None:
+    if not _uses_imu(config.filter.state_mode):
+        return
+    lag = report.yaw_rate_fit.lag_s
+    lag_is_known = report.yaw_rate_fit.correlation >= _MIN_CORRELATION_FOR_LAG
+    if lag_is_known and abs(lag) > config.imu.calibration_max_lag_s:
+        raise ValueError(
+            f"the gyro turns {abs(lag):.2f} s {'after' if lag > 0 else 'before'} the "
+            f"LEDs (limit {config.imu.calibration_max_lag_s} s), which turns the "
+            "heading the wrong way whenever the animal starts or stops turning. "
+            "Correct the clock with\n"
+            f"  imu.time_offset_s: {config.imu.time_offset_s - lag:.2f}"
+        )
+
+
 def _validate_calibration_for_fusion(
     report: ImuCalibrationReport, config: SessionConfig
 ) -> None:
@@ -812,16 +854,6 @@ def _validate_calibration_for_fusion(
             "physical mounting, that imu.time_offset_s and "
             "camera.time_offset_s align IMU and camera clocks, or fall "
             "back to filter.state_mode: vision_only."
-        )
-    lag = report.yaw_rate_fit.lag_s
-    lag_is_known = report.yaw_rate_fit.correlation >= _MIN_CORRELATION_FOR_LAG
-    if lag_is_known and abs(lag) > config.imu.calibration_max_lag_s:
-        raise ValueError(
-            f"the gyro turns {abs(lag):.2f} s {'after' if lag > 0 else 'before'} the "
-            f"LEDs (limit {config.imu.calibration_max_lag_s} s), which turns the "
-            "heading the wrong way whenever the animal starts or stops turning. "
-            "Correct the clock with\n"
-            f"  imu.time_offset_s: {config.imu.time_offset_s - lag:.2f}"
         )
     if not _uses_accel_translation(config):
         return

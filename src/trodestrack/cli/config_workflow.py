@@ -146,6 +146,9 @@ def print_config_session_summary(
                 "  LED identity warning: initial_state='auto' cannot determine "
                 "a whole-session front/back label convention."
             )
+    clock_check = session.diagnostics.get("imu_clock_check")
+    if clock_check is not None:
+        print(f"  Warning: {clock_check}")
     ttl_diag = session.diagnostics.get("ttl_events")
     if isinstance(ttl_diag, dict):
         print(

@@ -348,7 +348,7 @@ def test_correct_session_passes_calibration(tmp_path: Path) -> None:
     assert _calibration_error(config) is None
 
 
-@pytest.mark.parametrize("lag_s", [0.15, -0.15])
+@pytest.mark.parametrize("lag_s", [0.15, -0.15, 0.7, 1.1, -3.0])
 def test_shifted_imu_clock_is_refused_with_the_right_offset(
     tmp_path: Path, lag_s: float
 ) -> None:
@@ -375,6 +375,31 @@ def test_uncertain_clock_lag_is_not_held_against_the_session(
     error = _calibration_error(_write_session(tmp_path, recording, np.eye(3)))
 
     assert error is None or "time_offset_s:" not in error
+
+
+def test_unchecked_clock_is_reported(tmp_path: Path) -> None:
+    """A lag beyond the searched range must not look like a clock that was checked."""
+    recording = _recording()
+    rng = np.random.default_rng(0)
+    noisy = recording.gyro_body + rng.normal(0.0, 8.0, recording.gyro_body.shape)
+    checked, unchecked = (
+        load_session(
+            _write_session(
+                tmp_path, recording._replace(gyro_body=gyro), np.eye(3), imu=imu
+            )
+        )
+        for gyro, imu in (
+            (recording.gyro_body, {}),
+            (noisy, {}),
+        )
+    )
+
+    assert "imu_clock_check" not in checked.diagnostics
+    assert 0.1 < unchecked.diagnostics["imu_calibration"].yaw_rate_fit.correlation < 0.4
+    assert "could not be checked" in unchecked.diagnostics["imu_clock_check"]
+    write_session_diagnostics(unchecked, tmp_path / "out")
+    report = (tmp_path / "out" / "imu_calibration_report.txt").read_text()
+    assert unchecked.diagnostics["imu_clock_check"] in report
 
 
 def test_small_clock_lag_is_accepted(tmp_path: Path) -> None:
