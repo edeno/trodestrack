@@ -1107,7 +1107,9 @@ def test_translation_calibration_rejects_horizontal_gravity() -> None:
     """Tilted stationary gravity should block accel-driven translation."""
 
     report = _calibration_report(gravity_body=(1.5, 0.0, 9.6))
-    config = _calibration_config(state_mode="2d_cam_3d_imu")
+    config = _calibration_config(
+        state_mode="2d_cam_3d_imu", enable_experimental_accel_translation=True
+    )
 
     with pytest.raises(ValueError, match="horizontal component"):
         _validate_calibration_for_fusion(report, config)
@@ -1116,7 +1118,9 @@ def test_translation_calibration_rejects_horizontal_gravity() -> None:
 def test_translation_calibration_rejects_weak_accel_axis_alignment() -> None:
     """Weak camera/IMU acceleration matches should block translation fusion."""
 
-    config = _calibration_config(state_mode="2d_full")
+    config = _calibration_config(
+        state_mode="2d_full", enable_experimental_accel_translation=True
+    )
 
     with pytest.raises(ValueError, match="weakly related"):
         _validate_mounting_for_fusion(

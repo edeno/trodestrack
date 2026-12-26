@@ -332,8 +332,8 @@ cfg = EKFConfig(
 **Option 2: Decrease damping coefficient**
 ```python
 cfg = EKFConfig(
-    damping_coeff=0.1  # Decrease from 0.2 (current default). Only affects modes that
-                       # use the accelerometer for translation
+    damping_coeff=0.1  # Decrease from 0.2 (current default). No effect in the default
+                       # 6-DOF mode
 )
 ```
 
@@ -537,8 +537,8 @@ cfg = EKFConfig(
 **Option 2: Increase velocity damping**
 ```python
 cfg = EKFConfig(
-    damping_coeff=0.5  # Increase from 0.2 (current default). Only affects modes that
-                       # use the accelerometer for translation
+    damping_coeff=0.5  # Increase from 0.2 (current default). No effect in the default
+                       # 6-DOF mode
 )
 ```
 

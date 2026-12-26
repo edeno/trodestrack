@@ -552,6 +552,7 @@ def main() -> None:
     # The simulated IMU has 3 channels; the default mode needs 6.
     ekf_config = EKFConfig(
         state_mode="2d_full",
+        enable_experimental_accel_translation=True,  # The simulated head never tilts
         process_noise_pos=0.01**2 / 0.005,
         process_noise_vel=0.1**2 / 0.005,
         process_noise_heading=0.01**2 / 0.005,

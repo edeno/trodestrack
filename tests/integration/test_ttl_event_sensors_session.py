@@ -31,6 +31,7 @@ EDGE_TO_INT = {"fall": 0, "rise": 1}
 
 _FILTER_DEFAULTS: dict[str, object] = {
     "state_mode": "2d_full",
+    "enable_experimental_accel_translation": True,  # The simulated head never tilts
     "process_noise_pos": 0.001,
     "process_noise_vel": 0.5,
     "process_noise_heading": 0.5,

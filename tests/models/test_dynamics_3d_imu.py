@@ -42,7 +42,9 @@ def test_dynamics_function_accepts_3d_imu():
     damping = 0.1
 
     # Should not crash
-    next_state = dynamics_function(state, imu_3d, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu_3d, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Output shape should match input
     assert next_state.shape == state.shape
@@ -72,7 +74,9 @@ def test_dynamics_function_gravity_compensation_at_rest():
     dt = 0.1
     damping = 0.0  # No damping for this test
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Velocities should remain ~zero (gravity compensated)
     vx_next = next_state[layout.vel_idx[0]]
@@ -109,7 +113,9 @@ def test_dynamics_function_vertical_acceleration():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # After gravity compensation: a_z = 11.81 - 9.81 = 2.0 m/s²
     # Expected vz = 0 + 2.0 * 0.1 = 0.2 m/s
@@ -148,7 +154,9 @@ def test_dynamics_function_body_to_world_rotation():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # After rotation by θ=90°:
     # World frame: [ax_w ≈ 0, ay_w ≈ 1.0, az_w ≈ 0] (after gravity compensation)
@@ -189,7 +197,9 @@ def test_dynamics_function_3d_bias_correction():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # After bias removal: [fx-b_ax, fy-b_ay, fz-b_az] = [1.0, 1.0, 9.81]
     # After gravity compensation: [1.0, 1.0, 0.0]
@@ -230,7 +240,9 @@ def test_dynamics_function_2d_imu_backward_compatibility():
     damping = 0.0
 
     # Should not crash
-    next_state = dynamics_function(state, imu_2d, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu_2d, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Check output shape
     assert next_state.shape == (8,)
@@ -263,7 +275,9 @@ def test_dynamics_function_vision_only_mode():
     dt = 0.1
     damping = 0.1
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Check output shape
     assert next_state.shape == (5,)
@@ -381,7 +395,9 @@ def test_dynamics_function_handles_large_rotation():
     damping = 0.0
 
     # Should not crash; rotation should handle large angles via cos/sin
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Verify output is finite (no NaN or Inf)
     assert jnp.all(jnp.isfinite(next_state))
@@ -405,7 +421,9 @@ def test_dynamics_function_gyro_bias_integration():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Expected heading: θ = 0 + 0.4 * 0.1 = 0.04 rad
     theta_next = next_state[layout.heading_idx]
@@ -436,7 +454,9 @@ def test_dynamics_function_position_velocity_coupling():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Expected position:
     # x = 0 + 1.0*0.1 + 0.5*0.5*0.1² = 0.1 + 0.0025 = 0.1025
@@ -487,7 +507,9 @@ def test_dynamics_function_no_nans_with_extreme_inputs():
     dt = 0.01  # Small time step
     damping = 0.5
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Verify no NaNs or Infs
     assert jnp.all(jnp.isfinite(next_state)), (
@@ -505,8 +527,12 @@ def test_dynamics_function_deterministic():
     damping = 0.1
 
     # Run twice
-    result1 = dynamics_function(state, imu, dt, damping, layout)
-    result2 = dynamics_function(state, imu, dt, damping, layout)
+    result1 = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
+    result2 = dynamics_function(
+        state, imu, dt, damping, layout, enable_experimental_accel_translation=True
+    )
 
     # Should be bit-for-bit identical (deterministic)
     assert jnp.array_equal(result1, result2), (

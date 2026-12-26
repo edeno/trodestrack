@@ -307,6 +307,8 @@ def assemble_Q(
         )
         Qu = Qu * jnp.where(has_vision, jnp.asarray(1.0, dtype=dtype), scale)
 
+    uses_accel = getattr(config, "enable_experimental_accel_translation", False)
+
     # Build G matrix using layout information
     if G_override is not None:
         Q = Q_rate + G_override @ Qu @ G_override.T
@@ -331,6 +333,8 @@ def assemble_Q(
                     n_accel=n_accel,
                     dtype=dtype,
                 )
+                if not uses_accel:
+                    G = G.at[:, n_gyro:].set(0.0)
                 Q = Q_rate + G @ Qu @ G.T
             elif layout.has_quaternion_orientation:
                 G = jnp.zeros((n, n_gyro + n_accel), dtype=dtype)
@@ -342,7 +346,7 @@ def assemble_Q(
                 ).astype(dtype)
                 G = G.at[quat_idx, :n_gyro].set(body_rotation_to_quaternion(quat) * dt)
 
-                if getattr(config, "enable_experimental_accel_translation", False):
+                if uses_accel:
                     accel_col = n_gyro
                     dt_arr = jnp.asarray(dt, dtype=dtype)
                     half_dt2 = 0.5 * dt_arr**2

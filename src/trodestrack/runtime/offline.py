@@ -588,6 +588,9 @@ def _sigma_point_smoother_impl(
             ukf_config.damping_coeff,
             layout,
             gravity_body=ukf_config.imu_gravity_body,
+            enable_experimental_accel_translation=(
+                ukf_config.enable_experimental_accel_translation
+            ),
             has_imu=has_imu,
         )
 

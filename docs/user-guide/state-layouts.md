@@ -125,7 +125,9 @@ Indices:
 - bias_accel_idx: (6, 7)  - Accel-XY bias in m/s^2
 ```
 
-**Use when:** You have both camera and IMU data.
+**Use when:** You have a camera and a 3-channel IMU, `[ω_z, f_x, f_y]`. The gyro turns
+the animal; the accelerometer moves it only with
+`enable_experimental_accel_translation=True`, which needs a sensor that stays level.
 
 ### `"vision_only"` (5D)
 
@@ -187,15 +189,19 @@ Indices:
 - bias_accel_idx: (7, 8, 9)
 ```
 
-**Use when:** The accelerometer stays level. This mode moves the animal by the
-accelerometer but does not know the head's tilt, so it takes part of gravity for
-movement. In 17 recorded rat sessions the position was about 40 cm off after 1 s without
-LEDs, and about 1 cm without the accelerometer. For a sensor on the head, use
-`2d_cam_6dof_imu_orientation`.
+**Use when:** You run the UKF. With the EKF, use `2d_cam_6dof_imu_orientation` for a
+sensor on the head.
 
-**Do not use `vz` to detect rearing.** The camera does not see height, so nothing
-corrects `vz`, and ordinary head tilt or a small accelerometer offset gives it errors
-larger than the speed of a rear.
+**Accelerometer:** Like every mode, this one does not move the animal by the
+accelerometer unless `enable_experimental_accel_translation=True`. Turn it on only for a
+sensor that stays level. The mode does not know the head's tilt, so it takes part of
+gravity for movement: in 17 recorded rat sessions the position was then about 40 cm off
+after 1 s without LEDs, and about 1 cm without the accelerometer.
+
+**Do not use `vz` to detect rearing.** It stays at zero without
+`enable_experimental_accel_translation`. With it, nothing corrects `vz`, because the
+camera does not see height, and ordinary head tilt or a small accelerometer offset gives
+it errors larger than the speed of a rear.
 
 ### `"3d_euler"` (15D)
 

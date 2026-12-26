@@ -273,7 +273,9 @@ def test_filter_3d_imu_detects_vertical_acceleration():
     Z_cam_led2 = np.tile([0.55, 0.5], (T_cam, 1))
     mask_cam = np.ones(T_cam, dtype=bool)
 
-    config = EKFConfig(state_mode="2d_cam_3d_imu")
+    config = EKFConfig(
+        state_mode="2d_cam_3d_imu", enable_experimental_accel_translation=True
+    )
 
     result = extended_kalman_filter(
         ekf_config=config,

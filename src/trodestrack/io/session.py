@@ -995,10 +995,8 @@ def uses_imu_fusion(config: SessionConfig) -> bool:
 
 
 def _uses_accel_translation(config: SessionConfig) -> bool:
-    if config.filter.state_mode in {"2d_full", "2d_cam_3d_imu"}:
-        return True
     return (
-        config.filter.state_mode == "2d_cam_6dof_imu_orientation"
+        _uses_imu(config.filter.state_mode)
         and config.filter.enable_experimental_accel_translation is True
     )
 

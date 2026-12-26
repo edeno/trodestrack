@@ -74,6 +74,7 @@ def ekf_config():
         imu_accel_noise_density=0.005,  # m/s²/√Hz (was 0.05)
         # Velocity damping coefficient
         damping_coeff=0.5,  # 1/s
+        enable_experimental_accel_translation=True,  # The simulated head never tilts
         # LED configuration
         led_distance=0.04,  # 4 cm front-back spacing
         # Adaptive dropout tuning (slightly conservative for stability in analytic tests)

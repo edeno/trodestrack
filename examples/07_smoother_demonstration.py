@@ -120,6 +120,7 @@ def main() -> None:
     # simulator does not provide.
     ekf_params = dict(
         state_mode="2d_full",
+        enable_experimental_accel_translation=True,  # The simulated head never tilts
         process_noise_pos=0.02,
         process_noise_vel=2.0,
         process_noise_heading=0.02,

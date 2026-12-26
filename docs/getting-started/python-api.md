@@ -122,7 +122,7 @@ cfg = EKFConfig(
     measurement_noise_heading=0.05**2,   # rad^2 (~3 deg)
 
     # Dynamics
-    damping_coeff=0.2,                   # 1/s (decay of accelerometer-driven velocity)
+    damping_coeff=0.2,                   # 1/s (decay of velocity without the LEDs)
 
     # Robustness features
     use_mahalanobis_gating=True,         # Reject outliers (3σ)
@@ -365,7 +365,7 @@ pos_std = np.sqrt(np.diagonal(pos_cov, axis1=1, axis2=2))  # (N, 2)
 
 | Mode | Dim | State Vector | Use Case |
 |------|-----|--------------|----------|
-| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | 2D camera + 3D accel. Only for a level accelerometer; for a sensor on the head use `"2d_cam_6dof_imu_orientation"`. Default for the UKF, which cannot run that mode |
+| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | 2D camera + 3D accel. With the EKF and a sensor on the head, prefer `"2d_cam_6dof_imu_orientation"`. Default for the UKF, which cannot run that mode |
 | `"2d_full"` | 8D | [x, y, vx, vy, theta, b_gz, b_ax, b_ay] | Standard 2D sensor fusion |
 | `"vision_only"` | 5D | [x, y, vx, vy, theta] | Camera-driven tracking; APIs still require placeholder IMU arrays |
 | `"2d_cam_6dof_imu_orientation"` | 14D | [x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az] | **Default** (EKF): 2D camera + 6-axis IMU on the head, with quaternion orientation |

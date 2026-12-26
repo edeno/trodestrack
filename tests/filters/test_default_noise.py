@@ -10,6 +10,7 @@ import pytest
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
 from trodestrack.models.state_layout import get_layout
+from trodestrack.qa.metrics import compute_velocity_rmse
 from trodestrack.runtime.offline import rts_smoother
 
 IMU_RATE_HZ = 100
@@ -123,6 +124,48 @@ def test_defaults_keep_up_with_the_animal(
 
     assert np.max(np.linalg.norm(position_error, axis=1)) < 0.03
     assert np.mean(velocity_error**2 / velocity_var) < 2.0
+    assert (
+        compute_velocity_rmse(foraging.truth[settled, 2:4], means[settled][:, vel_idx])
+        < 0.12
+    )
+
+
+def test_velocity_is_better_without_the_accelerometer_of_a_nodding_head(
+    foraging: Foraging,
+) -> None:
+    pitch = np.deg2rad(20.0) * np.sin(2.0 * np.pi * 0.3 * foraging.t_imu)
+    accel = foraging.accel_body.copy()
+    accel[:, 0] -= 9.81 * np.sin(pitch)
+    accel[:, 2] = 9.81 * np.cos(pitch)
+    U_imu = np.column_stack([foraging.turn_rate, accel])
+    visible = np.ones(foraging.t_cam.size, dtype=bool)
+    vel_idx = list(get_layout("2d_cam_3d_imu").vel_idx[:2])
+
+    def errors(**settings: bool) -> tuple[float, float]:
+        """RMSE (m/s) of the filtered and smoothed velocity."""
+        config = EKFConfig(
+            state_mode="2d_cam_3d_imu", led_distance=LED_DISTANCE, **settings
+        )
+        args = (foraging.t_imu, U_imu, foraging.t_cam)
+        filtered = extended_kalman_filter(config, *args, *foraging.leds, visible)
+        smoothed = rts_smoother(filtered, config, *args, mask_cam=visible)
+        settled = foraging.t_cam > 1.0
+        truth = foraging.truth[settled, 2:4]
+        return (
+            compute_velocity_rmse(
+                truth, np.asarray(filtered.filtered_means)[settled][:, vel_idx]
+            ),
+            compute_velocity_rmse(
+                truth, np.asarray(smoothed.smoothed_means)[settled][:, vel_idx]
+            ),
+        )
+
+    default = errors()
+    with_accel = errors(enable_experimental_accel_translation=True)
+
+    assert default[0] < 0.12
+    assert default[1] < 0.05
+    assert default[0] < 0.7 * with_accel[0]
 
 
 def test_vision_only_heading_is_honest_without_leds(foraging: Foraging) -> None:
@@ -158,6 +201,7 @@ def test_biases_are_learned_and_smoothed_errors_are_honest(foraging: Foraging) -
     visible = foraging.t_cam % 2.0 < 1.5
     config = EKFConfig(
         state_mode="2d_cam_3d_imu",
+        enable_experimental_accel_translation=True,
         led_distance=LED_DISTANCE,
         measurement_noise_pos=LED_NOISE**2,
         measurement_noise_heading=2.0 * LED_NOISE**2 / LED_DISTANCE**2,

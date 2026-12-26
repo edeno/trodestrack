@@ -749,6 +749,7 @@ def main() -> None:
     # Pin to the 8D ``2d_full`` layout so the truth array matches the filter state dim.
     ekf_config = EKFConfig(
         state_mode="2d_full",
+        enable_experimental_accel_translation=True,  # The simulated head never tilts
         # Process noise spectral densities (tuned for good performance)
         process_noise_pos=2e-3,  # m^2/s^3
         process_noise_vel=1e-1,  # (m/s)^2/s
@@ -771,6 +772,7 @@ def main() -> None:
     # UKF config (matched parameters to EKF, default sigma-point settings)
     ukf_config = UKFConfig(
         state_mode="2d_full",
+        enable_experimental_accel_translation=True,  # The simulated head never tilts
         # Process noise spectral densities (same as EKF)
         process_noise_pos=2e-3,  # m^2/s^3
         process_noise_vel=1e-1,  # (m/s)^2/s

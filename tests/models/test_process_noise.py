@@ -77,6 +77,7 @@ def reference_Q(
 
 def test_assemble_Q_matches_reference_when_vision_present():
     cfg = EKFConfig(
+        enable_experimental_accel_translation=True,
         adaptive_q_during_dropout=True,
         reduce_imu_noise_during_blackout=True,
         freeze_bias_during_blackout=True,
@@ -422,12 +423,14 @@ def test_assemble_Q_monotonic_in_imu_noise_density(which: str) -> None:
         kwargs_high["imu_accel_noise_density"] = 1e-2
 
     cfg_low = EKFConfig(
+        enable_experimental_accel_translation=True,
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
         freeze_bias_during_blackout=False,
         **kwargs_low,
     )
     cfg_high = EKFConfig(
+        enable_experimental_accel_translation=True,
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
         freeze_bias_during_blackout=False,
