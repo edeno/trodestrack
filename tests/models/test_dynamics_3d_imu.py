@@ -11,9 +11,6 @@ The 2D camera + 3D IMU mode (LAYOUT_2D_CAM_3D_IMU) estimates:
     - 3D velocity (vx, vy, vz) from 3D accelerometer
     - 2D heading (θ) from gyroscope
     - 3D accel bias (b_ax, b_ay, b_az)
-
-This enables detection of vertical motion (rearing, jumping) even though
-the overhead camera only provides 2D position.
 """
 
 from __future__ import annotations

@@ -14,7 +14,8 @@
 # ``source_id`` must match one of the configured ``id`` values below
 # (uniqueness across beams / zone_triggers / rfid_readers is enforced at
 # load time). Each source's configured ``active_edge`` filters the
-# parquet stream before constructing Kalman updates.
+# parquet stream before constructing Kalman updates. ``time`` must be on the same
+# clock as the IMU and position files, not relative to the start of the session.
 
 inputs:
   format: spikegadgets_trodes
@@ -80,8 +81,8 @@ ttl_events:
       label: feeder2_poke
 
   rfid_readers:
-    # RFID tag detection. ``effective_radius_m`` is the detection range;
-    # treated as √2·σ of an isotropic 2D Gaussian fit to a uniform disc.
+    # RFID tag detection. ``effective_radius_m`` is the detection range. The
+    # reader fires when the tag crosses its edge, so σ = effective_radius_m / √2.
     - id: 20
       center: [0.50, 0.10]
       effective_radius_m: 0.05

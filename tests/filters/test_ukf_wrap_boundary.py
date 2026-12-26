@@ -245,17 +245,10 @@ def test_first_led_pair_sets_the_heading() -> None:
 
 
 def test_update_step_heading_reduction_independent_of_wrap():
-    """No-regression guard: camera update is wrap-safe by construction.
+    """The camera update reduces heading variance equally at 0 and at ±π.
 
-    An external review suggested that ``state_deviations = sigmas - m_in`` in
-    the camera update's cross-covariance might inflate at the wrap boundary.
-    In reality, ``sigmas`` are generated algebraically from ``m_in`` via
-    ``compute_sigma_points`` (no wrapping), so ``sigmas[:, h_idx] - m_in[h_idx]``
-    is exactly the sigma-point offset with no wrap discontinuity possible.
-
-    This test would only start failing if someone later introduced a code path
-    that wraps ``m_in`` or ``sigmas`` inconsistently between generation and the
-    cross-cov computation.
+    Sigma points are the mean plus an offset, never wrapped, so their deviations
+    from the mean are true angles wherever the heading is.
     """
     config = UKFConfig(
         use_heading_measurement=False,  # only camera update here
@@ -289,27 +282,22 @@ def test_update_step_heading_reduction_independent_of_wrap():
         f"Camera-update heading reduction differs at wrap boundary: "
         f"far={reductions['far_from_wrap']:.4f}, "
         f"wrap={reductions['at_wrap']:.4f} "
-        f"(likely missing wrap on state_deviations[:, h_idx] in cross-cov)"
+        f"(sigma points or their mean wrapped before taking deviations?)"
     )
 
 
 # =============================================================================
-# Smoother: circular mean + wrapped deviations
+# Smoother
 # =============================================================================
 
 
 @pytest.mark.slow
 def test_sigma_smoother_matches_filter_near_wrap_boundary():
-    """No-regression guard: sigma-point smoother is wrap-safe by construction.
+    """The sigma-point smoother stays accurate where the heading crosses ±π.
 
-    An external review suggested the smoother's ``predict_between_frames_sigma``
-    might corrupt covariance at heading wrap crossings because it uses
-    arithmetic mean rather than circular mean. In reality, ``dynamics_function``
-    in filter_common.py integrates heading without applying ``wrap_angle``, so
-    ``sigmas_prop`` and the arithmetic ``m_pred`` stay in the same unwrapped
-    numeric space and deviations remain consistent. The only place the smoother
-    needs to wrap is the cross-boundary residual ``smoothed_mean_next - m_pred``
-    at offline.py:487, which is already wrapped.
+    The dynamics do not wrap the heading, so sigma points and their mean stay
+    comparable. Only the residual to the next frame and the smoothed mean are
+    wrapped.
 
     This test runs a full forward+backward pass on a circular trajectory (which
     crosses ±π many times) and asserts smoother output is finite, not worse

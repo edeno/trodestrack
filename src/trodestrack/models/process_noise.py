@@ -203,9 +203,9 @@ def assemble_Q(
     Qu_override : jnp.ndarray | None, optional
         Optional IMU input covariance (3, 3).
     orientation_quaternion : jnp.ndarray | None, optional
-        Scalar-first body-to-world quaternion used to map full 3-axis
-        accelerometer input noise for quaternion layouts. If omitted, yaw-only
-        mapping is used as a conservative planar approximation.
+        Scalar-first body-to-world quaternion that maps gyro noise, and accelerometer
+        noise when it drives translation, into the state. If omitted, a level head
+        with yaw ``theta`` is assumed.
 
     Returns
     -------

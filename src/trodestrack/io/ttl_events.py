@@ -9,7 +9,7 @@ indexer here only care about ``source_id`` and the active edge configured for
 each source. ``per_frame_event_indices`` returns a dense
 ``(n_cam, max_events_per_frame)`` array of compact source indices (or ``-1``
 for padded slots) that the EKF event-update path consumes inside a JIT'd
-``lax.scan``.
+``lax.scan``, together with the time from each event to its frame.
 """
 
 from __future__ import annotations

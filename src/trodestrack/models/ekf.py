@@ -28,7 +28,7 @@ The filter fuses:
 
 Key features:
     - IMU pre-integration between camera frames
-    - Velocity damping to model drag
+    - Decay of accelerometer-driven velocity, which limits drift while LEDs are hidden
     - Dual-LED position and heading measurements
     - Experimental 3D camera + quaternion 6-DOF IMU filtering
     - Mahalanobis gating for outlier rejection
@@ -1035,9 +1035,8 @@ def extended_kalman_filter(
     # Validate timestamps (finite + strictly increasing). The CLI already
     # enforces this; replicate at the Python API boundary so callers using
     # the function directly get the same guard. Without this, NaN / inf
-    # / decreasing entries propagate through np.diff into compute_imu_-
-    # index_arrays and IMU pre-integration and silently produce NaN
-    # filtered_means.
+    # / decreasing entries propagate into compute_imu_steps and silently
+    # produce NaN filtered_means.
     validate_timestamps(
         t_imu, name="t_imu", func_name="extended_kalman_filter", min_size=2
     )
@@ -1501,10 +1500,11 @@ def _initialize_3d_state(
     layout: StateLayout,
     mask_cam_leds: jnp.ndarray | None,
 ) -> EKFState:
-    """Initialize a 3D quaternion state from the first usable camera frame.
+    """Initialize a 3D quaternion state at the first camera frame.
 
-    The first frame with two or more LEDs also sets the orientation. Without one the
-    orientation starts at identity.
+    The position is the first one seen, and the orientation that of the first frame
+    with two or more LEDs, or identity without one. What is not seen in the first
+    frame itself is only a guess for it, and gets a large uncertainty.
     """
     valid_leds = jnp.isfinite(Z_cam_leds).all(axis=2)
     if mask_cam_leds is not None:

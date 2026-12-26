@@ -458,6 +458,11 @@ def test_filter_core_config_bool_fields_require_strict_bool() -> None:
     UKFConfig(use_heading_measurement=False)
 
 
+def test_negative_heading_noise_error_names_the_setting() -> None:
+    with pytest.raises(ValueError, match="process_noise_heading must be"):
+        EKFConfig(process_noise_heading=-1.0)
+
+
 def test_filter_core_config_rejects_vision_only_with_zupt() -> None:
     """ZUPT needs IMU stationarity evidence and is not valid in vision-only mode.
 

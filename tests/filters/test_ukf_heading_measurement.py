@@ -252,16 +252,8 @@ def test_ukf_heading_basic_functionality():
     assert np.isfinite(result_filtered.marginal_loglik)
 
 
-def test_ukf_circular_mean_near_wrap_point():
-    """UKF should use circular mean for heading, not arithmetic mean.
-
-    Regression test for bug where UKF used arithmetic mean for heading sigma
-    points. When sigma points straddle 0°/360°, arithmetic mean gives wrong
-    result (e.g., 180° instead of 0°).
-
-    This test simulates a rat starting near 0° heading with enough uncertainty
-    that sigma points spread across the wrap point.
-    """
+def test_ukf_heading_is_accurate_across_wrap():
+    """Heading stays accurate while a circling animal crosses ±180°."""
     # Simulate circular motion starting near 0° heading
     # Circular motion ensures continuous rotation through 0°/360°
     config_sim = SimpleSimConfig(
@@ -315,12 +307,8 @@ def test_ukf_circular_mean_near_wrap_point():
     heading_errors = np.abs(angle_diff(heading_est, heading_truth))
     heading_rmse = np.rad2deg(np.sqrt(np.mean(heading_errors**2)))
 
-    # With circular mean fix, heading RMSE should be reasonable (<10°)
-    # Without fix, circular mean error could cause large biases
     print(f"UKF Heading RMSE: {heading_rmse:.2f}°")
-    assert heading_rmse < 10.0, (
-        f"Heading RMSE too high: {heading_rmse:.2f}° (circular mean bug?)"
-    )
+    assert heading_rmse < 10.0, f"Heading RMSE too high: {heading_rmse:.2f}°"
 
     # Check that heading estimates stay bounded in [-π, π]
     assert np.all(heading_est >= -np.pi - 0.01)  # Small tolerance for numerical error

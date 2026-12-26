@@ -219,9 +219,9 @@ Model the IMU sensor's intrinsic noise characteristics.
 ```
 
 **When to adjust:**
-- **Increase** if IMU data is noisy (cheap sensor, poor attachment)
-- **Decrease** if IMU data is clean (high-quality sensor, rigid mounting)
-- **Use sensor datasheet** values if available (recommended)
+- Leave these at the sensor's datasheet values. They are far smaller than the
+  process noise, so changing them has almost no effect.
+- For motion the IMU misses, raise `process_noise_heading` or `process_noise_vel`.
 
 **Gravity-frame convention:** `imu_gravity_body` is in world-frame
 coordinates. The calibration helper `estimate_accel_gravity_body` reports a

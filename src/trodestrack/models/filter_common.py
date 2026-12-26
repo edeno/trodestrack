@@ -389,7 +389,7 @@ class FilterCoreConfig:
         non_negative_fields = (
             "process_noise_pos",
             "process_noise_vel",
-            "heading_noise",
+            "process_noise_heading",
             "process_noise_gyro_bias",
             "process_noise_accel_bias",
             "imu_gyro_noise_density",
@@ -397,6 +397,8 @@ class FilterCoreConfig:
         )
         for fname in non_negative_fields:
             value = getattr(self, fname)
+            if value is None:  # an unset process_noise_heading has a valid default
+                continue
             if not np.isfinite(value) or value < 0:
                 raise ValueError(
                     f"{fname} must be a finite non-negative variance/spectral "

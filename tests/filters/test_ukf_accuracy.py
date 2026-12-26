@@ -104,7 +104,7 @@ def ukf_config():
         dropout_q_pos_multiplier=5.0,
         dropout_q_vel_multiplier=5.0,
         dropout_q_bias_multiplier=0.1,
-        # UKF parameters (defaults from dynamax)
+        # Wide spread, as in UKFConfig.aggressive()
         alpha=1.732,  # sqrt(3), Sigma-point spread
         beta=2.0,  # Prior knowledge (2 = Gaussian optimal)
         kappa=1.0,  # Secondary scaling

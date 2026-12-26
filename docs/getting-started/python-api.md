@@ -201,7 +201,7 @@ led_identity:
 
 Set `initial_state: original` or `swapped` when you know the first valid dual-LED frame's label convention. Leaving it at `auto` corrects continuity breaks but cannot infer a global all-session label reversal; config-driven runs record that ambiguity in metadata and LED identity diagnostics. Time spent away from the tracker's labels costs `swap_cost_per_s` (default 0.3), so swaps lasting more than about 20 seconds may be left alone. Keep `mode: none` for colour-tracked Trodes LEDs, whose labels rarely swap.
 
-Raw IMU counts are converted with `imu.gyro_scale_dps_per_lsb` and `imu.accel_scale_g_per_lsb`, which depend on the headstage, and rotated into the body frame with `imu.sensor_to_body_rotation`. Trodes sessions default to gravity along −z because Trodes images have y pointing down. The gyro scale has no default: `load_session` raises a `ValueError` with a rough estimate from the recording if a session that uses the gyro does not set it. Calibration refuses scales and mountings that contradict the recording and prints the values to use.
+Raw IMU counts are converted with `imu.gyro_scale_dps_per_lsb` and `imu.accel_scale_g_per_lsb`, which depend on the headstage, and rotated into the body frame with `imu.sensor_to_body_rotation`. Trodes sessions default to gravity along −z because Trodes images have y pointing down. The gyro scale has no default: `load_session` raises a `ValueError` with a rough estimate from the recording if a session that uses the gyro does not set it. Calibration refuses scales, mountings and clocks (more than 0.1 s apart) that contradict the recording and prints the values to use.
 
 The CLI wrappers (`trodestrack filter --config session.yaml` and `trodestrack smooth --config session.yaml`) also run the real-data safety check by default for IMU-fused SpikeGadgets/Trodes sessions. That check runs an extra vision-only EKF over the same session and gates the fused result on trajectory envelope, speed, and fused-vs-vision position deviation; vision-only and fused log-likelihoods are *reported* in the safety report and metadata but not used to pass/fail the run. The envelope gate needs enough dual-LED frames to estimate the camera midpoint envelope (`outputs.safety_min_dual_led_frames`, default `20`), while single-LED frames still contribute to fused-vs-vision deviation checks. Expect roughly a second filter pass of runtime. Accelerometer-driven translation has an earlier calibration gate: stationary gravity must have a small horizontal component and camera-derived acceleration must align with IMU accelerometer axes above the configured thresholds.
 
@@ -367,7 +367,7 @@ pos_std = np.sqrt(np.diagonal(pos_cov, axis1=1, axis2=2))  # (N, 2)
 
 | Mode | Dim | State Vector | Use Case |
 |------|-----|--------------|----------|
-| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | **Default**: 2D camera + 3D accel |
+| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | **Default**: 2D camera + 3D accel. Only for a level accelerometer; for a sensor on the head use `"2d_cam_6dof_imu_orientation"` |
 | `"2d_full"` | 8D | [x, y, vx, vy, theta, b_gz, b_ax, b_ay] | Standard 2D sensor fusion |
 | `"vision_only"` | 5D | [x, y, vx, vy, theta] | Camera-driven tracking; APIs still require placeholder IMU arrays |
 | `"2d_cam_6dof_imu_orientation"` | 14D | [x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az] | Experimental: 2D camera + 6-DOF IMU with quaternion orientation |

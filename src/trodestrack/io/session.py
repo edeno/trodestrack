@@ -89,7 +89,8 @@ class PreparedSession:
     gyro_z_for_led_identity: np.ndarray | None = None
     U_imu_for_calibration: np.ndarray | None = None
     events: EventChannel | None = None
-    # Input-file time that became zero in ``t_imu`` and ``t_cam``
+    # Input-file time subtracted from ``t_imu`` and ``t_cam``, before the configured
+    # ``time_offset_s`` is added
     time_origin_s: float = 0.0
 
     @property

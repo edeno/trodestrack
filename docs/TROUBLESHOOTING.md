@@ -125,19 +125,17 @@ Click on your symptom to jump to the solution:
    from trodestrack.models.filter_common import initialize_state
 
    layout = get_layout(cfg.state_mode)
-   dt_cam = float(np.mean(np.diff(sim["t_cam_exp"])))
    state = initialize_state(
        sim["Z_cam_led1"],
        sim["Z_cam_led2"],
        sim["mask_cam"],
-       dt_cam,
        cfg.led_distance,
        layout=layout,
    )
    pos = state.mean[jnp.array(layout.pos_idx)]
    vel = state.mean[jnp.array(layout.vel_idx)]
    print(f"Initial position: {pos}")  # Should be in arena
-   print(f"Initial velocity: {vel}")  # Should be < 2 m/s
+   print(f"Initial velocity: {vel}")  # Always 0; learned from the frames
    ```
 
 #### Solutions
@@ -164,12 +162,10 @@ from trodestrack.models.filter_common import initialize_state
 from trodestrack.models.state_layout import get_layout
 
 layout = get_layout(cfg.state_mode)
-dt_cam = float(np.mean(np.diff(sim["t_cam_exp"])))
 state = initialize_state(
     sim["Z_cam_led1"],
     sim["Z_cam_led2"],
     sim["mask_cam"],
-    dt_cam,
     cfg.led_distance,
     layout=layout,
 )
@@ -721,10 +717,9 @@ See **[Filter Tuning](tuning.md)** for detailed parameter tuning guidance.
    from trodestrack.models.state_layout import get_layout
 
    layout = get_layout(cfg.state_mode)
-   dt_cam = float(np.mean(np.diff(sim["t_cam_exp"])))
    state0 = initialize_state(
        sim["Z_cam_led1"], sim["Z_cam_led2"], sim["mask_cam"],
-       dt_cam, cfg.led_distance, layout=layout,
+       cfg.led_distance, layout=layout,
    )
    P0 = np.asarray(state0.cov)
    # NaN in covariance indicates numerical instability
@@ -754,7 +749,7 @@ sim['mask_cam'][both_invalid] = False
 ```python
 # Joseph-form covariance updates (already enabled by default)
 # If still unstable, increase regularization:
-# (Not exposed in config, but internal diagonal_boost=1e-9)
+# (Not exposed in config: psd_solve increases each diagonal entry by a fraction of 1e-6)
 ```
 
 **Option 3: Check for division by zero**
