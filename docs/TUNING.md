@@ -456,6 +456,10 @@ show the affected frames.
   `camera_rejected` marks good frames, raise `process_noise_vel`.
 - With `use_heading_measurement=False`, the EKF cannot recover while its heading is
   nearly reversed, and it keeps rejecting the camera. Keep the heading measurement on.
+- For SpikeGadgets/Trodes config runs, `outputs.run_safety_checks` may refuse a run that
+  uses the outlier check. The estimate jumps when it returns to the camera, which can
+  exceed `outputs.safety_max_speed_mps`, and the vision-only run it is compared with
+  still follows reflections. The templates therefore leave the outlier check off.
 
 **Configuration:**
 
