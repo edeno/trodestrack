@@ -499,15 +499,7 @@ smoothed = rts_smoother(
 
 **Example:** 5s dropout drift reduces from ~2 m (filter) to ~0.5 m (smoother).
 
-**Option 3: Increase IMU noise densities (if IMU is low quality)**
-```python
-cfg = EKFConfig(
-    imu_gyro_noise_density=5e-4,    # Increase from 0.00017453 (SpikeGadgets default)
-    imu_accel_noise_density=5e-3,   # Increase from 0.00196133 (SpikeGadgets default)
-)
-```
-
-**Option 4: Pre-converge biases before critical period**
+**Option 3: Pre-converge biases before critical period**
 ```python
 # Ensure rat rotates for ≥ 5 seconds before occlusion
 # This allows gyro bias to converge
@@ -803,21 +795,22 @@ if cfg.led_distance is not None:
 #### Diagnostic Steps
 
 ```python
-# Check for saturation (depends on sensor range)
+# Check for saturation. The limit is 32767 times the scale set in the config:
 gyro_max = np.abs(sim['U_imu'][:, 0]).max()
 accel_max = np.abs(sim['U_imu'][:, 1:3]).max()
-print(f"Max gyro: {gyro_max:.2f} rad/s")   # Typical limit: 2000°/s = 35 rad/s
-print(f"Max accel: {accel_max:.2f} m/s²")  # Typical limit: 16g = 157 m/s²
+print(f"Max gyro: {gyro_max:.2f} rad/s")   # 0.070 °/s per LSB: 40 rad/s; 0.0153: 8.7 rad/s
+print(f"Max accel: {accel_max:.2f} m/s²")  # 0.000061 g per LSB: 2 g = 19.6 m/s²
 ```
 
 #### Solutions
 
 1. **Use higher-range IMU** (hardware change)
-2. **Increase IMU noise densities to model uncertainty:**
+2. **Increase the process noise**, which is what covers motion the IMU misses. The IMU
+   noise densities are too small beside it to matter:
    ```python
    cfg = EKFConfig(
-       imu_gyro_noise_density=0.001,    # 10× increase
-       imu_accel_noise_density=0.05     # 10× increase
+       process_noise_heading=0.1,     # 10× increase, for a clipped gyro
+       process_noise_vel=0.5,         # 5× increase, for a clipped accelerometer
    )
    ```
 

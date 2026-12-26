@@ -314,14 +314,6 @@ Open `tuning_report.pdf` and check the **NEES histogram** panel:
    cfg = EKFConfig(measurement_noise_pos=0.005**2)  # Was 0.01**2
    ```
 
-3. **Decrease IMU noise densities** by 2×
-   ```python
-   cfg = EKFConfig(
-       imu_gyro_noise_density=8.7e-5,    # Was 0.00017453
-       imu_accel_noise_density=9.8e-4,   # Was 0.00196133
-   )
-   ```
-
 **Re-run and check NEES.** Repeat until NEES ≈ 2.0.
 
 ### Step 5: Check RMSE vs PRD Targets
@@ -553,7 +545,9 @@ anisotropic 2x2 covariance):
 `examples/session_with_ttl_events.yaml`) and a parquet file with columns
 `time (s, float)`, `source_id (int)`, `edge ("rise" | "fall")`. The
 filter uses the configured `active_edge` for each source to filter the
-parquet stream before constructing Kalman updates.
+parquet stream before constructing Kalman updates. Event times are compared
+with the camera frame times after `camera.time_offset_s`; `imu.time_offset_s`
+does not move them.
 
 **When to use:**
 
@@ -612,7 +606,8 @@ cfg = EKFConfig(
     blackout_imu_noise_scale=0.3,          # IMU-noise scale during dropout
 
     # --- 6-DOF Orientation (used only by quaternion layouts) ---
-    enable_experimental_accel_translation=False,   # Off by default in 2D modes
+    # No effect on 2d_full and 2d_cam_3d_imu, which always use the accelerometer
+    enable_experimental_accel_translation=False,
     use_gravity_orientation_update=True,           # Gated gravity-direction update
     gravity_orientation_measurement_noise=0.05**2,
     gravity_accel_magnitude_tolerance_m_s2=0.5,

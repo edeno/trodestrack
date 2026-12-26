@@ -155,8 +155,7 @@ motion only, or want faster processing.
 ### `"2d_cam_3d_imu"` (10D) — Default
 
 The default `state_mode` for `EKFConfig`/`UKFConfig` (see
-`FilterCoreConfig.state_mode`). 2D camera with 3D accelerometer for detecting
-rearing behavior.
+`FilterCoreConfig.state_mode`). 2D camera with 3D accelerometer.
 
 ```
 State vector: [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az]
@@ -169,7 +168,15 @@ Indices:
 - bias_accel_idx: (7, 8, 9)
 ```
 
-**Use when:** You want to detect vertical motion (rearing, jumping).
+**Use when:** The accelerometer stays level. This mode moves the animal by the
+accelerometer but does not know the head's tilt, so it takes part of gravity for
+movement. In 17 recorded rat sessions the position was about 40 cm off after 1 s without
+LEDs, and about 1 cm without the accelerometer. For a sensor on the head, use
+`2d_cam_6dof_imu_orientation`.
+
+**Do not use `vz` to detect rearing.** The camera does not see height, so nothing
+corrects `vz`, and ordinary head tilt or a small accelerometer offset gives it errors
+larger than the speed of a rear.
 
 ### `"3d_euler"` (15D)
 

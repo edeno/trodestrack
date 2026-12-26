@@ -244,14 +244,15 @@ LAYOUT_2D_CAM_3D_IMU = StateLayout(
 State: [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]
 
 - Position: (x, y) from overhead camera (no z)
-- Velocity: (vx, vy, vz) from 3D accel (vz for rearing detection)
+- Velocity: (vx, vy, vz) from 3D accel
 - Heading: θ in radians (2D rotation)
 - Gyro bias: b_gz (only yaw rate)
 - Accel bias: (b_ax, b_ay, b_az) for 3D accel
 
-Used for: Detecting vertical motion (rearing, jumping) with overhead camera
+Used for: Overhead camera with a roughly level 3D accelerometer
 
-Note: vz and b_az are weakly observable (no position measurement for z)
+Note: vz and b_az are weakly observable (no position measurement for z), so vz is
+not accurate enough to detect rearing
 """
 
 
