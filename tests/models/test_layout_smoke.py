@@ -883,6 +883,52 @@ def test_quaternion_translation_jacobian_includes_gyro_bias() -> None:
 
 
 @pytest.mark.parametrize(
+    ("state_mode", "n_channels"),
+    [
+        ("2d_full", 3),
+        ("2d_cam_3d_imu", 4),
+        ("2d_cam_6dof_imu_orientation", 6),
+        ("3d_cam_6dof_imu", 6),
+    ],
+)
+def test_without_imu_the_state_keeps_its_motion_whatever_its_biases(
+    state_mode: str, n_channels: int
+) -> None:
+    layout = get_layout(state_mode)
+    bias_idx = jnp.array((*layout.bias_gyro_idx, *layout.bias_accel_idx))
+    mean = jnp.zeros(layout.n).at[jnp.array(layout.vel_idx)].set(0.3)
+    mean = mean.at[bias_idx].set(0.2)
+    if layout.has_quaternion_orientation:
+        turned = quaternion_from_rotation_vector(jnp.array([0.4, -0.2, 0.7]))
+        mean = mean.at[jnp.array(layout.heading_idx)].set(turned)
+    else:
+        mean = mean.at[layout.heading_idx].set(2.0)
+    config = EKFConfig(
+        state_mode=state_mode,
+        enable_experimental_accel_translation=True,
+        imu_gravity_body=(0.5, -0.3, 9.7),
+        damping_coeff=0.0,
+    )
+
+    predicted = predict_step(
+        FilterState(mean, jnp.eye(layout.n) * 0.01),
+        jnp.full(n_channels, 5.0),
+        0.05,
+        config,
+        has_imu=False,
+        layout=layout,
+    )
+
+    pos_idx = jnp.array(layout.pos_idx)
+    expected = mean.at[pos_idx].add(0.3 * 0.05)
+    np.testing.assert_allclose(predicted.mean, expected, atol=1e-5)
+    # The biases explain nothing, so they stay uncorrelated with everything else
+    others = np.setdiff1d(np.arange(layout.n), np.asarray(bias_idx))
+    coupling = np.asarray(predicted.cov)[np.ix_(others, np.asarray(bias_idx))]
+    np.testing.assert_allclose(coupling, 0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize(
     "state_mode", ["2d_cam_6dof_imu_orientation", "3d_cam_6dof_imu"]
 )
 def test_camera_frames_do_not_repeat_a_gravity_measurement(state_mode: str) -> None:

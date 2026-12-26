@@ -46,7 +46,6 @@ from trodestrack.models.filter_common import (
     doubt_rejected_state,
     dynamics_function,
     estimate_led_spacing,
-    imu_input_or_rest,
     imu_stationary_zupt_gate,
     initialize_state,
     led_center_transform,
@@ -443,7 +442,6 @@ def predict_step(
     """
     m, P = state.mean, state.cov
     n = len(m)
-    u_imu = imu_input_or_rest(u_imu, has_imu, m, layout, config.imu_gravity_body)
 
     # Compute UKF parameters
     lamb = config.alpha**2 * (n + config.kappa) - n
@@ -465,6 +463,7 @@ def predict_step(
             enable_experimental_accel_translation=(
                 config.enable_experimental_accel_translation
             ),
+            has_imu=has_imu,
         )
 
     sigmas_prop = vmap(f)(sigmas)  # (2n+1, n)

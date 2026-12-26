@@ -1458,6 +1458,7 @@ def dynamics_function(
     layout: StateLayout,
     gravity_body: tuple[float, float, float] | jnp.ndarray | None = None,
     enable_experimental_accel_translation: bool = False,
+    has_imu: bool | jnp.ndarray = True,
 ) -> jnp.ndarray:
     """Constant-acceleration dynamics with linear damping (layout-aware).
 
@@ -1488,6 +1489,9 @@ def dynamics_function(
         For quaternion orientation layouts, whether to integrate accelerometer
         samples into x/y velocity. Default False keeps position dynamics
         camera/constant-velocity driven.
+    has_imu : bool or jnp.ndarray, default True
+        Whether ``imu`` describes this step; see ``ImuSteps.has_imu``. If not, the
+        state neither turns nor accelerates, whatever its biases.
 
     Returns
     -------
@@ -1541,6 +1545,15 @@ def dynamics_function(
         if gravity_body is None
         else jnp.asarray(gravity_body)
     )
+
+    # A reading equal to the biases, without gravity, is no turn and no acceleration.
+    # It is taken from ``state`` so that the biases drop out of the derivatives too:
+    # a sensor that was not running cannot explain what the camera sees.
+    biases = state[
+        jnp.array((*layout.bias_gyro_idx, *layout.bias_accel_idx), dtype=jnp.int32)
+    ]
+    imu = jnp.where(has_imu, imu, biases[: imu.shape[0]])
+    gravity_world_vec = jnp.where(has_imu, gravity_world_vec, 0.0)
 
     if layout.has_quaternion_orientation:
         quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
@@ -1685,6 +1698,7 @@ def build_quaternion_transition_jacobian(
     *,
     u_imu: jnp.ndarray,
     enable_experimental_accel_translation: bool = False,
+    has_imu: bool | jnp.ndarray = True,
 ) -> jnp.ndarray:
     """Build the first-order transition Jacobian for quaternion layouts.
 
@@ -1707,6 +1721,8 @@ def build_quaternion_transition_jacobian(
         ``q_next = q_prev ⊗ exp(ω_unbiased · dt)``.
     enable_experimental_accel_translation : bool, default False
         Whether accelerometer-driven translation is active.
+    has_imu : bool or jnp.ndarray, default True
+        Whether ``u_imu`` describes this step, as in ``dynamics_function``.
 
     Returns
     -------
@@ -1749,6 +1765,7 @@ def build_quaternion_transition_jacobian(
     # for a 0.5–0.7 rad/s sample at dt=5 ms).
     q_pred = linearization_pred[quat_idx]
     projector = jnp.eye(4, dtype=dtype) - jnp.outer(q_pred, q_pred)
+    F_without_imu = F_x.at[quat_idx[:, None], quat_idx[None, :]].set(projector)
 
     bias_gyro_block_unnormalized = -dt_arr * body_rotation_to_quaternion(q_prev)
     bias_gyro_block = projector @ bias_gyro_block_unnormalized
@@ -1834,7 +1851,7 @@ def build_quaternion_transition_jacobian(
                     0.5 * dt_arr**2 * d_accel_world_d_bias_gyro[dim]
                 )
 
-    return F_x
+    return jnp.where(has_imu, F_x, F_without_imu)
 
 
 def measurement_function(
@@ -2951,47 +2968,6 @@ def compute_imu_steps(
         is_measurement=jnp.asarray(is_measurement),
         has_imu=jnp.asarray(has_imu),
     )
-
-
-def imu_input_or_rest(
-    u_imu: jnp.ndarray,
-    has_imu: bool | jnp.ndarray,
-    state_mean: jnp.ndarray,
-    layout: StateLayout,
-    gravity_body: tuple[float, float, float],
-) -> jnp.ndarray:
-    """Return the IMU sample, or the reading of an animal that keeps its motion.
-
-    Parameters
-    ----------
-    u_imu : jnp.ndarray
-        IMU sample ``(3,)``, ``(4,)`` or ``(6,)``; see ``dynamics_function``.
-    has_imu : bool or jnp.ndarray
-        Whether the sample describes this step.
-    state_mean : jnp.ndarray
-        Current state ``(n,)``, whose biases and tilt the replacement reading has.
-    layout : StateLayout
-        State index mapping.
-    gravity_body : tuple[float, float, float]
-        ``FilterCoreConfig.imu_gravity_body``.
-
-    Returns
-    -------
-    jnp.ndarray
-        Input with the shape of ``u_imu``. Without a sample it causes no turn and no
-        acceleration.
-    """
-    if not layout.has_biases:
-        return u_imu
-    gravity = jnp.asarray(gravity_body, dtype=state_mean.dtype)
-    if layout.has_quaternion_orientation:
-        quat = state_mean[jnp.array(layout.heading_idx, dtype=jnp.int32)]
-        gravity = rotate_vector_world_to_body(quat, gravity)
-    gyro = state_mean[jnp.array(layout.bias_gyro_idx, dtype=jnp.int32)]
-    bias = state_mean[jnp.array(layout.bias_accel_idx, dtype=jnp.int32)]
-    accel = bias + (gravity if bias.size == 3 else 0.0)
-    rest = jnp.concatenate([gyro, accel])[: u_imu.shape[0]]
-    return jnp.where(has_imu, u_imu, rest)
 
 
 # =============================================================================

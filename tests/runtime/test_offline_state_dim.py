@@ -47,6 +47,7 @@ def mock_dynamics_function(
     layout=None,
     gravity_body=None,
     enable_experimental_accel_translation: bool = False,
+    has_imu: bool = True,
 ) -> jnp.ndarray:
     """Mock dynamics that work with any state dimension.
 

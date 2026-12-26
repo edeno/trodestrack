@@ -28,7 +28,6 @@ from trodestrack.models.filter_common import (
     build_quaternion_transition_jacobian,
     compute_imu_steps,
     dynamics_function,
-    imu_input_or_rest,
     normalize_state_orientation,
     psd_solve,
     state_yaw,
@@ -160,6 +159,7 @@ def _transition_mean_and_jacobian(
     *,
     ekf_config: EKFConfig,
     layout: StateLayout,
+    has_imu: bool | jnp.ndarray = True,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Predict one IMU step and return a transition Jacobian.
 
@@ -179,6 +179,7 @@ def _transition_mean_and_jacobian(
             enable_experimental_accel_translation=(
                 ekf_config.enable_experimental_accel_translation
             ),
+            has_imu=has_imu,
         )
 
     mean_pred = f(state_mean)
@@ -197,6 +198,7 @@ def _transition_mean_and_jacobian(
         enable_experimental_accel_translation=(
             ekf_config.enable_experimental_accel_translation
         ),
+        has_imu=has_imu,
     )
 
     return normalize_state_orientation(mean_pred, layout), F_x
@@ -241,13 +243,7 @@ def _rts_smoother_impl(
 
             def do_propagate(state_cov_F_lin):
                 x_s, P_s, F_prev, x_lin_s = state_cov_F_lin
-                u = imu_input_or_rest(
-                    U_imu_jax[imu_idx],
-                    has_imu,
-                    x_s,
-                    layout,
-                    ekf_config.imu_gravity_body,
-                )
+                u = U_imu_jax[imu_idx]
 
                 x_pred, F_k = _transition_mean_and_jacobian(
                     x_s,
@@ -256,6 +252,7 @@ def _rts_smoother_impl(
                     dt,
                     ekf_config=ekf_config,
                     layout=layout,
+                    has_imu=has_imu,
                 )
 
                 dtype = x_pred.dtype
@@ -289,6 +286,7 @@ def _rts_smoother_impl(
                     dt,
                     ekf_config=ekf_config,
                     layout=layout,
+                    has_imu=has_imu,
                 )
 
                 return (x_pred, P_pred, F_new, x_lin_pred), None
@@ -608,7 +606,7 @@ def _sigma_point_smoother_impl(
     n = filtered_means.shape[1]
     has_mask = jnp.asarray(mask_is_provided, dtype=bool)
 
-    def f(x, u, dt):
+    def f(x, u, dt, has_imu):
         return dynamics_function(
             x,
             u,
@@ -616,6 +614,7 @@ def _sigma_point_smoother_impl(
             ukf_config.damping_coeff,
             layout,
             gravity_body=ukf_config.imu_gravity_body,
+            has_imu=has_imu,
         )
 
     # Process noise assembly handled via assemble_Q per step
@@ -654,20 +653,12 @@ def _sigma_point_smoother_impl(
 
             def do_propagate(state_cov):
                 x_s, P_s = state_cov
-                u = imu_input_or_rest(
-                    U_imu_jax[imu_idx],
-                    has_imu,
-                    x_s,
-                    layout,
-                    ukf_config.imu_gravity_body,
-                )
-
                 # Generate sigma points
                 sigmas = compute_sigma_points(x_s, P_s, n, lamb)
 
                 # Propagate sigma points
                 def prop_fn(x):
-                    return f(x, u, dt)
+                    return f(x, U_imu_jax[imu_idx], dt, has_imu)
 
                 sigmas_prop = vmap(prop_fn)(sigmas)
 
@@ -717,15 +708,7 @@ def _sigma_point_smoother_impl(
                 is_valid = imu_idx >= 0
 
                 def do_prop(x):
-                    # Without a sample, every point gets the input of the mean
-                    u = imu_input_or_rest(
-                        U_imu_jax[imu_idx],
-                        has_imu,
-                        x_k,
-                        layout,
-                        ukf_config.imu_gravity_body,
-                    )
-                    return f(x, u, dt)
+                    return f(x, U_imu_jax[imu_idx], dt, has_imu)
 
                 return lax.cond(is_valid, do_prop, lambda x: x, x_in), None
 
