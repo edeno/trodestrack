@@ -528,3 +528,26 @@ def test_quaternion_start_is_as_uncertain_as_scalar_heading(heading: float) -> N
     roll_pitch_yaw = _angle_variances(state.cov[np.ix_(idx, idx)], state.mean[idx])
     np.testing.assert_allclose(roll_pitch_yaw[2], (np.pi / 4) ** 2, rtol=1e-3)
     np.testing.assert_allclose(roll_pitch_yaw[:2], 0.35**2, rtol=1e-3)
+
+
+@pytest.mark.parametrize("state_mode", ["2d_full", "2d_cam_3d_imu"])
+def test_accelerometer_noise_counts_only_if_the_accelerometer_is_used(
+    state_mode: str,
+) -> None:
+    layout = get_layout(state_mode)
+
+    def Q(use_accel: bool = False, **noise: float) -> np.ndarray:
+        config = EKFConfig(
+            state_mode=state_mode,
+            enable_experimental_accel_translation=use_accel,
+            **noise,
+        )
+        return np.asarray(
+            assemble_Q(config, 0.0, 0.01, layout.n, has_vision=jnp.asarray(True))
+        )
+
+    noisy_accel = {"imu_accel_noise_density": 1.0}
+    vx, heading = layout.vel_idx[0], layout.heading_idx
+    np.testing.assert_array_equal(Q(**noisy_accel), Q())
+    assert Q(True, **noisy_accel)[vx, vx] > 2.0 * Q(True)[vx, vx]
+    assert Q(imu_gyro_noise_density=1.0)[heading, heading] > 2.0 * Q()[heading, heading]

@@ -112,7 +112,6 @@ def get_production_ekf_config(**overrides: float | int | bool) -> EKFConfig:
         imu_gyro_noise_density=0.000175,  # MPU-9250: 0.01 °/s/√Hz
         imu_accel_noise_density=0.001961,  # MPU-9250: 0.2 mg/√Hz
         damping_coeff=0.4,
-        enable_experimental_accel_translation=True,  # The simulated head never tilts
         led_distance=0.04,
         use_heading_measurement=True,
         adaptive_q_during_dropout=False,  # DISABLED to prevent covariance explosion
@@ -241,7 +240,12 @@ def test_30min_session_accuracy():
     sim_data = simulate_rat_imu(config=config, seed=42)
 
     # Run EKF with production settings
-    filter_result, ground_truth = run_ekf_on_sim(sim_data, use_heading=True)
+    # Only the accelerometer can follow the simulator's instant bounces off walls
+    filter_result, ground_truth = run_ekf_on_sim(
+        sim_data,
+        use_heading=True,
+        ekf_config_override={"enable_experimental_accel_translation": True},
+    )
 
     # Extract estimates
     pos_est = filter_result.filtered_means[:, :2]

@@ -74,7 +74,6 @@ def ekf_config():
         imu_accel_noise_density=0.005,  # m/s²/√Hz (was 0.05)
         # Velocity damping coefficient
         damping_coeff=0.5,  # 1/s
-        enable_experimental_accel_translation=True,  # The simulated head never tilts
         # LED configuration
         led_distance=0.04,  # 4 cm front-back spacing
         # Adaptive dropout tuning (slightly conservative for stability in analytic tests)
@@ -158,7 +157,7 @@ def test_ekf_stationary_rejects_imu_drift(sim_config, ekf_config):
 
     # Run EKF
     result = extended_kalman_filter(
-        ekf_config=ekf_config,
+        ekf_config=replace(ekf_config, enable_experimental_accel_translation=True),
         t_imu=sim["t_imu"],
         U_imu=sim["U_imu"],
         t_cam=sim["t_cam_exp"],
@@ -630,7 +629,7 @@ def test_ekf_long_dropout_drift(ekf_config):
 
     # Run EKF
     result = extended_kalman_filter(
-        ekf_config=ekf_config,
+        ekf_config=replace(ekf_config, enable_experimental_accel_translation=True),
         t_imu=sim["t_imu"],
         U_imu=sim["U_imu"],
         t_cam=t_cam,

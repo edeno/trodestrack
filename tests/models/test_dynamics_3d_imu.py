@@ -15,7 +15,10 @@ The 2D camera + 3D IMU mode (LAYOUT_2D_CAM_3D_IMU) estimates:
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
+import numpy as np
+import pytest
 
 from trodestrack.models.filter_common import dynamics_function
 from trodestrack.models.state_layout import (
@@ -307,6 +310,7 @@ def test_dynamics_function_2d_calibrated_gravity_world_at_rest():
         damping=0.0,
         layout=layout,
         gravity_body=gravity_world,
+        enable_experimental_accel_translation=True,
     )
 
     assert jnp.allclose(next_state[layout.vel_idx[0]], 0.0, atol=1e-6)
@@ -329,6 +333,7 @@ def test_dynamics_function_3d_calibrated_gravity_world_at_rest():
         damping=0.0,
         layout=layout,
         gravity_body=gravity_world,
+        enable_experimental_accel_translation=True,
     )
 
     assert jnp.allclose(next_state[layout.vel_idx[0]], 0.0, atol=1e-6)
@@ -363,6 +368,7 @@ def test_dynamics_function_3d_gravity_uses_world_frame_at_nonzero_yaw():
         damping=0.0,
         layout=layout,
         gravity_body=gravity_world,
+        enable_experimental_accel_translation=True,
     )
 
     assert jnp.allclose(next_state[layout.vel_idx[0]], 0.0, atol=1e-6)
@@ -538,3 +544,37 @@ def test_dynamics_function_deterministic():
     assert jnp.array_equal(result1, result2), (
         "dynamics_function should be deterministic"
     )
+
+
+@pytest.mark.parametrize("layout", [LAYOUT_2D_FULL, LAYOUT_2D_CAM_3D_IMU])
+def test_dynamics_without_accelerometer_keep_a_damped_velocity(layout) -> None:
+    """The accelerometer, its bias and gravity must not reach the pose."""
+    dt, damping = 0.1, 0.5
+    n_accel = len(layout.bias_accel_idx)
+    state = jnp.zeros(layout.n)
+    state = state.at[jnp.array(layout.vel_idx[:2])].set(jnp.array([0.4, -0.3]))
+    state = state.at[layout.heading_idx].set(0.7)
+    state = state.at[layout.bias_gyro_idx[0]].set(0.2)
+    state = state.at[jnp.array(layout.bias_accel_idx)].set(0.5)
+    imu = jnp.array([1.2, 3.0, -2.0, 9.0])[: 1 + n_accel]
+
+    def step(state: jnp.ndarray) -> jnp.ndarray:
+        return dynamics_function(
+            state, imu, dt, damping, layout, gravity_body=jnp.array([0.3, 0.2, 9.8])
+        )
+
+    after = step(state)
+    velocity = np.array([0.4, -0.3])
+    np.testing.assert_allclose(
+        after[jnp.array(layout.vel_idx[:2])], velocity * (1.0 - damping * dt), rtol=1e-5
+    )
+    np.testing.assert_allclose(
+        after[jnp.array(layout.pos_idx)],
+        velocity * (dt - 0.5 * damping * dt**2),
+        rtol=1e-5,
+    )
+    np.testing.assert_allclose(after[layout.heading_idx], 0.7 + (1.2 - 0.2) * dt)
+
+    jacobian = np.asarray(jax.jacfwd(step)(state))
+    pose = [*layout.pos_idx, *layout.vel_idx, layout.heading_idx]
+    assert not jacobian[np.ix_(pose, layout.bias_accel_idx)].any()

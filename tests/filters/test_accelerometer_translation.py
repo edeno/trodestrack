@@ -80,6 +80,11 @@ def _imu(walk: Walk, state_mode: str, pitch: np.ndarray | float) -> np.ndarray:
     return np.column_stack([walk.turn_rate, force[:, :n_axes]])
 
 
+def _nodding(walk: Walk) -> np.ndarray:
+    """Pitch (rad) of a head that slowly nods by 20 degrees."""
+    return np.deg2rad(20.0) * np.sin(0.6 * walk.t_imu)
+
+
 @every_2d_mode
 @every_2d_filter
 def test_head_tilt_does_not_move_the_animal(
@@ -92,10 +97,9 @@ def test_head_tilt_does_not_move_the_animal(
     )
     layout = get_layout(state_mode)
     pose = [*layout.pos_idx, *layout.vel_idx, layout.heading_idx]
-    nodding = np.deg2rad(20.0) * np.sin(0.6 * walk.t_imu)
 
     results = []
-    for pitch in (0.0, nodding):
+    for pitch in (0.0, _nodding(walk)):
         U_imu = _imu(walk, state_mode, pitch)
         args = (walk.t_imu, U_imu, walk.t_cam)
         filtered = run_filter(config, *args, *walk.leds, walk.visible)
@@ -111,6 +115,30 @@ def test_head_tilt_does_not_move_the_animal(
 
     for level, tilted in zip(*results, strict=True):
         np.testing.assert_allclose(tilted, level, atol=1e-6)
+
+
+@every_2d_mode
+@every_2d_filter
+def test_a_gap_is_bridged_better_without_the_accelerometer_of_a_nodding_head(
+    walk: Walk, config_class, run_filter, run_smoother, state_mode: str
+) -> None:
+    U_imu = _imu(walk, state_mode, _nodding(walk))
+
+    def worst_errors(use_accel: bool) -> np.ndarray:
+        """Largest filtered and smoothed position error in the gap (m)."""
+        config = config_class(
+            state_mode=state_mode,
+            led_distance=LED_DISTANCE,
+            enable_experimental_accel_translation=use_accel,
+        )
+        args = (walk.t_imu, U_imu, walk.t_cam)
+        filtered = run_filter(config, *args, *walk.leds, walk.visible)
+        smoothed = run_smoother(filtered, config, *args, mask_cam=walk.visible)
+        tracks = np.stack([filtered.filtered_means, smoothed.smoothed_means])
+        errors = np.linalg.norm(tracks[:, :, :2] - walk.position, axis=2)
+        return errors[:, ~walk.visible].max(axis=1)
+
+    assert np.all(worst_errors(False) < 0.5 * worst_errors(True))
 
 
 @every_2d_mode
