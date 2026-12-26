@@ -211,6 +211,25 @@ def test_scale_is_right_for_an_animal_that_keeps_circling_one_way() -> None:
     assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
 
 
+def test_scale_is_right_for_an_animal_that_turns_one_way_and_pauses() -> None:
+    """Only the pauses show the gyro's offset, not the typical turn."""
+    recording = _recording()
+
+    def turned(t: np.ndarray) -> np.ndarray:
+        return 1.5 * (7.0 * (t // 10.0) + np.minimum(t % 10.0, 7.0))
+
+    half = 0.02 * np.column_stack(
+        [np.cos(turned(recording.t_cam)), np.sin(turned(recording.t_cam))]
+    )
+    gyro = np.zeros_like(recording.gyro_body)
+    gyro[:, 2] = np.where(recording.t_imu % 10.0 < 7.0, 1.5, 0.0) + 0.05
+    accel = np.tile([0.0, 0.0, -GRAVITY], (recording.t_imu.size, 1))
+
+    estimate = _estimate(recording._replace(led1=-half, led2=half), gyro, accel)
+
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+
+
 def test_scale_is_right_despite_a_large_gyro_offset() -> None:
     recording = _recording(turning=0.3)
 
