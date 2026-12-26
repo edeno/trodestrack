@@ -330,7 +330,11 @@ def _extended_kalman_filter_impl(
             heading_model=heading_model,
         )
 
-        rejection_runs = rejection_runs_prev.after(rejection, frame_has_led)
+        rejection_runs = rejection_runs_prev.after(
+            rejection,
+            has_led=frame_has_led,
+            has_heading=heading_model.use_measurement(t_idx),
+        )
 
         has_seen_vision_next = has_seen_vision_prev | frame_has_led
         zupt_imu_indices = imu_steps.sample_index[t_idx]

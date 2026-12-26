@@ -75,6 +75,7 @@ def _track(
     recording: Recording,
     seen_center: np.ndarray,
     seen_heading: np.ndarray,
+    has_led2: np.ndarray | None = None,
 ) -> Tracked:
     """Filter and smooth LEDs drawn at the seen center and heading.
 
@@ -85,6 +86,8 @@ def _track(
     half = 0.5 * SPACING * direction
     led1 = seen_center - half + rng.normal(0.0, 0.001, half.shape)
     led2 = seen_center + half + rng.normal(0.0, 0.001, half.shape)
+    if has_led2 is not None:
+        led2[~has_led2] = np.nan
     n_imu = recording.t_imu.size
     if config.state_mode == ORIENTATION:
         imu = rng.normal(0.0, 0.002, (n_imu, 6))
@@ -457,3 +460,30 @@ def test_estimate_waits_while_the_camera_is_rejected(
 
     assert np.asarray(tracked.filtered.camera_rejected)[reflected].all()
     assert tracked.position[:, 0].max() < 1.0 + 0.04
+
+
+@pytest.mark.parametrize("turn_deg", [90.0, 120.0, 170.0])
+@pytest.mark.parametrize(
+    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
+)
+def test_heading_is_corrected_although_one_led_flickers(
+    run_filter, run_smoother, config_class, state_mode, turn_deg: float
+) -> None:
+    """Frames with one LED say nothing about the heading, for or against."""
+
+    recording = _recording(14.0)
+    heading = np.where(recording.t_cam > 6.0, np.deg2rad(turn_deg), 0.0)
+    has_led2 = np.arange(recording.t_cam.size) % 2 == 0
+
+    tracked = _track(
+        run_filter,
+        run_smoother,
+        _config(config_class, state_mode),
+        recording,
+        recording.center,
+        heading,
+        has_led2=has_led2,
+    )
+
+    error = np.angle(np.exp(1j * (tracked.yaw - heading)))
+    assert np.rad2deg(np.abs(error[recording.t_cam > 9.5])).max() < 5.0

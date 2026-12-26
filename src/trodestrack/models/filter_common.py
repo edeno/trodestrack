@@ -1876,33 +1876,37 @@ class FrameRejection(NamedTuple):
 class RejectionRuns(NamedTuple):
     """How many camera frames in a row the Mahalanobis gate has disagreed with.
 
-    Frames without LEDs neither extend nor end a run.
+    A frame that says nothing about the positions or the heading, such as one with
+    a single LED about the heading, neither extends nor ends that run.
 
     Attributes
     ----------
     camera : jnp.ndarray
-        Frames whose LED positions were rejected.
-    any : jnp.ndarray
-        Frames from which something was rejected, positions or heading.
+        Frames whose LED positions were rejected (integer scalar).
+    heading : jnp.ndarray
+        Frames whose heading alone was rejected (integer scalar).
     """
 
     camera: jnp.ndarray
-    any: jnp.ndarray
+    heading: jnp.ndarray
 
     @classmethod
     def none(cls) -> RejectionRuns:
         """Return the runs before the first frame."""
         return cls(jnp.zeros((), dtype=jnp.int32), jnp.zeros((), dtype=jnp.int32))
 
-    def after(self, rejection: FrameRejection, has_led: Array) -> RejectionRuns:
+    def after(
+        self, rejection: FrameRejection, *, has_led: Array, has_heading: Array
+    ) -> RejectionRuns:
         """Return the runs after a frame."""
+        judges_heading = has_heading & has_led & ~rejection.camera
 
-        def extend(run: Array, is_rejected: Array) -> Array:
-            return jnp.where(has_led, jnp.where(is_rejected, run + 1, 0), run)
+        def extend(run: Array, is_judged: Array, is_rejected: Array) -> Array:
+            return jnp.where(is_judged, jnp.where(is_rejected, run + 1, 0), run)
 
         return RejectionRuns(
-            camera=extend(self.camera, rejection.camera),
-            any=extend(self.any, rejection.camera | rejection.heading),
+            camera=extend(self.camera, has_led, rejection.camera),
+            heading=extend(self.heading, judges_heading, rejection.heading),
         )
 
 
@@ -1959,7 +1963,9 @@ def doubt_rejected_state(
         rejected.
     """
     starts_doubting = rejection.camera & (runs.camera == 1)
-    doubts_yaw = (rejection.camera | rejection.heading) & (runs.any >= 2)
+    doubts_yaw = (rejection.camera & (runs.camera >= 2)) | (
+        rejection.heading & (runs.heading >= 2)
+    )
 
     is_velocity = jnp.zeros(layout.n).at[jnp.array(layout.vel_idx[:2])].set(1.0)
     old_velocity = jnp.where(starts_doubting, is_velocity * state.mean, 0.0)
