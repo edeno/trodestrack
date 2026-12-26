@@ -676,11 +676,11 @@ def symmetrize(matrix: jnp.ndarray) -> jnp.ndarray:
     return 0.5 * (matrix + jnp.swapaxes(matrix, -1, -2))
 
 
-def adaptive_diagonal_boost(
-    matrix: jnp.ndarray,
-    *,
-    relative_scale: float = 1e-6,
-) -> jnp.ndarray:
+# Fraction by which a diagonal is increased to keep a factorization stable
+RELATIVE_DIAGONAL_BOOST = 1e-6
+
+
+def adaptive_diagonal_boost(matrix: jnp.ndarray) -> jnp.ndarray:
     """Return a diagonal boost that is small relative to a PSD matrix.
 
     The entries of ``matrix`` must share one unit. :func:`psd_solve` handles
@@ -689,14 +689,10 @@ def adaptive_diagonal_boost(
     mean_diag = jnp.abs(jnp.trace(matrix)) / matrix.shape[-1]
     # Only keeps an all-zero matrix invertible.
     smallest = jnp.asarray(1e-20, dtype=matrix.dtype)
-    return jnp.maximum(relative_scale * mean_diag, smallest)
+    return jnp.maximum(RELATIVE_DIAGONAL_BOOST * mean_diag, smallest)
 
 
-def psd_solve(
-    matrix: jnp.ndarray,
-    rhs: jnp.ndarray,
-    relative_diagonal_boost: float = 1e-6,
-) -> jnp.ndarray:
+def psd_solve(matrix: jnp.ndarray, rhs: jnp.ndarray) -> jnp.ndarray:
     """Solve A x = b for PSD matrices via Cholesky factorization.
 
     Parameters
@@ -705,8 +701,6 @@ def psd_solve(
         Positive semi-definite matrix A (k, k).
     rhs : jnp.ndarray
         Right-hand side b. Shape (k,) or (k, m).
-    relative_diagonal_boost : float, optional
-        Fraction by which every diagonal entry is increased for stability.
 
     Returns
     -------
@@ -724,9 +718,9 @@ def psd_solve(
     diagonal = jnp.diag(matrix)
     # A coordinate without uncertainty keeps its zero row and gets a unit pivot.
     is_zero = diagonal == 0.0
-    scale = jnp.where(is_zero, 1.0, 1.0 / jnp.sqrt(jnp.where(is_zero, 1.0, diagonal)))
+    scale = 1.0 / jnp.sqrt(jnp.where(is_zero, 1.0, diagonal))
     scaled = matrix * scale[:, None] * scale[None, :]
-    pivots = jnp.where(is_zero, 1.0, relative_diagonal_boost)
+    pivots = jnp.where(is_zero, 1.0, RELATIVE_DIAGONAL_BOOST)
     chol, lower = cho_factor(scaled + jnp.diag(pivots), lower=True)
     rhs_scale = scale if rhs.ndim == 1 else scale[:, None]
     return rhs_scale * cho_solve((chol, lower), rhs_scale * rhs)
