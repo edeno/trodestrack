@@ -89,7 +89,7 @@ def test_orientation_estimator_baseline_outputs_are_stable() -> None:
     )
     np.testing.assert_allclose(
         result.gyro_bias_rad_s[-1],
-        [0.0, 0.0, 0.000976655],
+        [0.0, 0.0, 0.000972636],
         atol=1e-6,
     )
     assert result.diagnostics.gravity_update_fraction == 0.0

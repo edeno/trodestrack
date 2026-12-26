@@ -160,12 +160,13 @@ def test_high_linear_acceleration_is_gated_out() -> None:
 def _bias_from_resting_animal(
     fs_imu: float, duration_s: float, gyro_bias_z: float, gap_s: float = 0.0
 ) -> np.ndarray:
-    """Estimate the yaw gyro bias of a still animal that starts with a camera gap."""
+    """Estimate the yaw gyro bias of a still animal whose LEDs hide after 1 s."""
     t_imu = np.arange(0.0, duration_s, 1.0 / fs_imu)
     gyro = np.zeros((t_imu.size, 3))
     gyro[:, 2] = gyro_bias_z
     accel = np.tile([0.0, 0.0, 9.80665], (t_imu.size, 1))
-    t_cam = np.arange(gap_s, duration_s, 1.0 / 25.0)
+    t_cam = np.arange(0.0, duration_s, 1.0 / 25.0)
+    t_cam = t_cam[(t_cam < 1.0) | (t_cam >= 1.0 + gap_s)]
     led1 = np.tile([-0.02, 0.0], (t_cam.size, 1))
     result = estimate_orientation(
         t_imu=t_imu,
@@ -197,6 +198,28 @@ def test_yaw_bias_does_not_overshoot_after_a_camera_gap() -> None:
     # Without the cap the first frame alone would add 0.36 rad/s.
     assert np.all(bias < 0.02 * 1.15)
     assert bias[-1] > 0.02 * 0.9
+
+
+@pytest.mark.parametrize("leds_from_s", [0.0, 2.0, 10.0])
+def test_first_heading_is_not_mistaken_for_gyro_drift(leds_from_s: float) -> None:
+    """Until the LEDs appear the yaw is arbitrary, so its error says nothing."""
+    t_imu = np.arange(0.0, 30.0, 0.005)
+    t_cam = np.arange(leds_from_s, 30.0, 1.0 / 30.0)
+    t_cam = t_cam[(t_cam < 20.0) | (t_cam > 29.0)]
+    facing = 0.02 * np.array([np.cos(2.5), np.sin(2.5)])
+    led2 = np.tile(facing, (t_cam.size, 1))
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=np.zeros((t_imu.size, 3)),
+        accel_xyz=np.tile([0.0, 0.0, GRAVITY], (t_imu.size, 1)),
+        t_cam=t_cam,
+        led1=-led2,
+        led2=led2,
+    )
+
+    assert np.max(np.abs(result.gyro_bias_rad_s)) < 1e-3
+    np.testing.assert_allclose(result.yaw[t_imu > leds_from_s + 0.1], 2.5, atol=0.01)
 
 
 def test_camera_teaches_the_bias_of_an_upside_down_sensor() -> None:
