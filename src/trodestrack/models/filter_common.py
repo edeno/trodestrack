@@ -7,6 +7,7 @@ docstrings and include array shapes and physical units where applicable.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import ClassVar, NamedTuple
 
@@ -92,7 +93,9 @@ class FilterCoreConfig:
         Nominal LED spacing (m). If None, spacing is estimated from data.
 
     use_mahalanobis_gating : bool
-        Enable χ²-based outlier rejection on measurement updates.
+        Reject camera frames, or only their heading, that a χ² test finds too far
+        from the estimate, and frames whose LEDs are too far apart. The 2D filters
+        believe a camera that keeps disagreeing after a while.
     mahalanobis_threshold_prob : float
         Probability mass for χ² threshold (e.g., 0.997 ≈ 3σ).
 
@@ -1420,14 +1423,14 @@ def chi2_threshold(dof: int | jnp.ndarray, prob: float) -> jnp.ndarray:
     # Thresholds for dof=2 (single LED or LED center)
     threshold_2 = lax.select(
         jnp.abs(prob - 0.997) < 0.001,
-        11.618,  # 99.7% (3σ) - very tight gate
+        11.618,  # 99.7% (3σ)
         lax.select(
             jnp.abs(prob - 0.99) < 0.001,
-            9.210,  # 99% - tight gate
+            9.210,  # 99%
             lax.select(
                 jnp.abs(prob - 0.975) < 0.001,
-                7.378,  # 97.5% (2.5σ) - moderate gate
-                5.991,  # 95% (2σ) - loose gate (default fallback)
+                7.378,  # 97.5% (2.5σ)
+                5.991,  # 95% (2σ) (default fallback)
             ),
         ),
     )
@@ -1435,14 +1438,14 @@ def chi2_threshold(dof: int | jnp.ndarray, prob: float) -> jnp.ndarray:
     # Thresholds for dof=4 (dual LEDs)
     threshold_4 = lax.select(
         jnp.abs(prob - 0.997) < 0.001,
-        16.014,  # 99.7% (3σ) - very tight gate
+        16.014,  # 99.7% (3σ)
         lax.select(
             jnp.abs(prob - 0.99) < 0.001,
-            13.277,  # 99% - tight gate
+            13.277,  # 99%
             lax.select(
                 jnp.abs(prob - 0.975) < 0.001,
-                11.143,  # 97.5% (2.5σ) - moderate gate
-                9.488,  # 95% (2σ) - loose gate (default fallback)
+                11.143,  # 97.5% (2.5σ)
+                9.488,  # 95% (2σ) (default fallback)
             ),
         ),
     )
@@ -1916,52 +1919,71 @@ class FrameRejection(NamedTuple):
     Attributes
     ----------
     camera : jnp.ndarray
-        The LED positions, and with them the heading.
+        The LED positions, and with them the heading, because they disagree with
+        the estimate. Boolean scalar, like the others.
     heading : jnp.ndarray
         The heading alone, while the LED center was accepted.
+    spacing : jnp.ndarray
+        The whole frame, because the LEDs are further apart than they can be.
+        That is the camera's fault and says nothing about the estimate.
     """
 
     camera: jnp.ndarray
     heading: jnp.ndarray
+    spacing: jnp.ndarray
+
+    @classmethod
+    def none(cls) -> FrameRejection:
+        """Return the rejection of a frame from which nothing was rejected."""
+        no = jnp.asarray(False)
+        return cls(no, no, no)
 
 
 class RejectionRuns(NamedTuple):
     """How many camera frames in a row the Mahalanobis gate has disagreed with.
 
-    Frames without LEDs neither extend nor end a run.
+    A frame that says nothing about the positions or the heading, such as one with
+    a single LED about the heading, neither extends nor ends that run.
 
     Attributes
     ----------
     camera : jnp.ndarray
-        Frames whose LED positions were rejected.
-    any : jnp.ndarray
-        Frames from which something was rejected, positions or heading.
+        Frames whose LED positions were rejected (integer scalar).
+    heading : jnp.ndarray
+        Frames whose heading alone was rejected (integer scalar).
     """
 
     camera: jnp.ndarray
-    any: jnp.ndarray
+    heading: jnp.ndarray
 
     @classmethod
     def none(cls) -> RejectionRuns:
         """Return the runs before the first frame."""
         return cls(jnp.zeros((), dtype=jnp.int32), jnp.zeros((), dtype=jnp.int32))
 
-    def after(self, rejection: FrameRejection, has_led: Array) -> RejectionRuns:
+    def after(
+        self, rejection: FrameRejection, *, has_led: Array, has_heading: Array
+    ) -> RejectionRuns:
         """Return the runs after a frame."""
+        judges_camera = has_led & ~rejection.spacing
+        judges_heading = has_heading & judges_camera & ~rejection.camera
 
-        def extend(run: Array, is_rejected: Array) -> Array:
-            return jnp.where(has_led, jnp.where(is_rejected, run + 1, 0), run)
+        def extend(run: Array, is_judged: Array, is_rejected: Array) -> Array:
+            return jnp.where(is_judged, jnp.where(is_rejected, run + 1, 0), run)
 
         return RejectionRuns(
-            camera=extend(self.camera, rejection.camera),
-            any=extend(self.any, rejection.camera | rejection.heading),
+            camera=extend(self.camera, judges_camera, rejection.camera),
+            heading=extend(self.heading, judges_heading, rejection.heading),
         )
 
 
-# How far the state may be off once the gate rejects. The speed is what a
-# rat may have moved at since the estimate was last right. The yaw diffusion
-# (rad²/s) is what the LED heading of real sessions shows over about a second.
+# How far the state may be off once the gate rejects. The speed (standard deviation
+# per axis) is that of a rat that moved unnoticed. The velocity diffusion starts at
+# zero and grows by the given rate (m²/s⁴), so that short reflections stay rejected
+# but no rat outruns the doubt for long. The yaw diffusion (rad²/s) lets the camera
+# correct a reversed heading within about 1.5 s.
 REJECTION_SPEED_MPS = 0.3
+REJECTION_DIFFUSION_GROWTH = 1.0
 REJECTION_YAW_DIFFUSION = 0.7
 
 
@@ -1978,11 +2000,15 @@ def doubt_rejected_state(
     A rejected frame means that either the camera or the estimate is wrong. The
     widened state lets the camera back in if it keeps disagreeing.
 
-    When positions start being rejected, the velocity is replaced by an unknown
-    one. The estimate then stays in place instead of running away, and its
-    position uncertainty grows with time. The yaw is only doubted from the second
-    rejected frame in a row, because the gate rejects a few good headings by
-    design and a doubted yaw takes the next noisy heading at face value.
+    While positions are rejected, the velocity is set to zero after every frame, so
+    that neither a wrong one nor a wrong accelerometer carries the estimate away.
+    The velocity's uncertainty covers the speed that was taken away, in case that
+    was right, and grows ever faster while the rejections go on, so that no rat
+    outruns it for long.
+
+    The yaw is only doubted from the second rejected frame in a row, because the
+    gate rejects a few good headings by design and a doubted yaw takes the next
+    noisy heading at face value.
 
     Parameters
     ----------
@@ -1995,7 +2021,7 @@ def doubt_rejected_state(
     runs : RejectionRuns
         Runs of rejected frames, this one included.
     dt : Array
-        Time until the next frame (s), over which the yaw may wander.
+        Time until the next frame (s).
 
     Returns
     -------
@@ -2003,15 +2029,20 @@ def doubt_rejected_state(
         State from which to predict the next frame, unchanged if nothing was
         rejected.
     """
-    forgets_velocity = rejection.camera & (runs.camera == 1)
-    doubts_yaw = (rejection.camera | rejection.heading) & (runs.any >= 2)
-
-    velocity_idx = jnp.array(layout.vel_idx[:2])
-    is_forgotten = (
-        jnp.zeros(layout.n, dtype=bool).at[velocity_idx].set(forgets_velocity)
+    doubts_yaw = (rejection.camera & (runs.camera >= 2)) | (
+        rejection.heading & (runs.heading >= 2)
     )
-    keep = jnp.where(is_forgotten, 0.0, 1.0)
-    velocity_noise = jnp.diag(jnp.where(is_forgotten, REJECTION_SPEED_MPS**2, 0.0))
+
+    is_velocity = jnp.zeros(layout.n).at[jnp.array(layout.vel_idx[:2])].set(1.0)
+    old_velocity = jnp.where(rejection.camera, is_velocity * state.mean, 0.0)
+    unnoticed_speed_var = jnp.where(runs.camera == 1, REJECTION_SPEED_MPS**2, 0.0)
+    velocity_diffusion = REJECTION_DIFFUSION_GROWTH * runs.camera * dt
+    speed_var = jnp.where(
+        rejection.camera, unnoticed_speed_var + velocity_diffusion * dt, 0.0
+    )
+    velocity_noise = speed_var * jnp.diag(is_velocity) + jnp.outer(
+        old_velocity, old_velocity
+    )
 
     yaw_direction = jnp.zeros(layout.n)
     if layout.has_heading_2d:
@@ -2023,8 +2054,8 @@ def doubt_rejected_state(
     yaw_var = jnp.where(doubts_yaw, REJECTION_YAW_DIFFUSION * dt, 0.0)
     yaw_noise = yaw_var * jnp.outer(yaw_direction, yaw_direction)
 
-    mean = keep * state.mean
-    cov = state.cov * jnp.outer(keep, keep) + velocity_noise + yaw_noise
+    mean = state.mean - old_velocity
+    cov = state.cov + velocity_noise + yaw_noise
     return FilterState(mean.astype(state.mean.dtype), cov.astype(state.cov.dtype))
 
 
@@ -2871,6 +2902,50 @@ def estimate_led_spacing(
     # Fallback to 4 cm if no valid observations
     spacing = 0.04 if not np.isfinite(median_spacing) else float(median_spacing)
     return spacing
+
+
+def warn_if_led_distance_is_implausible(
+    Z_cam_led1: jnp.ndarray,
+    Z_cam_led2: jnp.ndarray,
+    mask_cam: jnp.ndarray,
+    config: FilterCoreConfig,
+    *,
+    func_name: str,
+) -> None:
+    """Warn if the LEDs are typically not ``led_distance`` apart.
+
+    Such pairs show no heading, and the outlier check rejects those that are too
+    far apart.
+
+    Parameters
+    ----------
+    Z_cam_led1, Z_cam_led2 : jnp.ndarray
+        LED positions ``(N_cam, 2)`` in meters.
+    mask_cam : jnp.ndarray
+        Camera validity mask ``(N_cam,)``.
+    config : FilterCoreConfig
+        Filter configuration with ``led_distance`` set.
+    func_name : str
+        Name of the filter for the message.
+    """
+    if not config.use_heading_measurement or config.led_distance is None:
+        return
+    distances = np.linalg.norm(np.asarray(Z_cam_led2) - np.asarray(Z_cam_led1), axis=1)
+    distances = distances[np.asarray(mask_cam, dtype=bool) & np.isfinite(distances)]
+    if distances.size == 0:
+        return
+    observed = float(np.median(distances))
+    tolerance = config.led_distance_tolerance
+    if abs(observed / config.led_distance - 1.0) < tolerance:
+        return
+    warnings.warn(
+        f"{func_name}: led_distance is {config.led_distance:.3f} m, but the LEDs are "
+        f"typically {observed:.3f} m apart. Pairs that differ by more than "
+        f"{tolerance:.0%} show no heading. Correct led_distance or the "
+        "meters-per-pixel scale, or set led_distance=None to estimate it.",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 # =============================================================================

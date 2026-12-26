@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -9,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from scipy.stats import chi2
+from scipy.stats import chi2, norm
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
 from trodestrack.models.filter_common import (
@@ -17,6 +18,7 @@ from trodestrack.models.filter_common import (
     chi2_threshold,
     state_yaw,
 )
+from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
 from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 
@@ -56,25 +58,24 @@ def _prior(state_mode: str, *, position_var: float, yaw_var: float) -> FilterSta
     return FilterState(jnp.asarray(mean), jnp.asarray(cov))
 
 
-def _run(
+def _filter(
     run_filter: Callable[..., Any],
     config: Any,
     led1: np.ndarray,
     led2: np.ndarray,
     prior: FilterState,
     confidence: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Return position, position variance, yaw, and yaw variance per frame."""
+) -> Any:
+    """Filter LED positions of a rat whose IMU reports rest."""
 
     n_cam = len(led1)
-    layout = get_layout(config.state_mode)
     t_cam = np.arange(n_cam) / 30.0
     t_imu = np.arange(4 * n_cam + 1) / 120.0
     n_channels = 6 if config.state_mode == ORIENTATION else 3
     imu = np.zeros((t_imu.size, n_channels))
     if n_channels == 6:
         imu[:, 5] = 9.81
-    result = run_filter(
+    return run_filter(
         config,
         t_imu,
         imu,
@@ -85,6 +86,20 @@ def _run(
         initial_state=prior,
         conf_cam=confidence,
     )
+
+
+def _run(
+    run_filter: Callable[..., Any],
+    config: Any,
+    led1: np.ndarray,
+    led2: np.ndarray,
+    prior: FilterState,
+    confidence: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return position, position variance, yaw, and yaw variance per frame."""
+
+    layout = get_layout(config.state_mode)
+    result = _filter(run_filter, config, led1, led2, prior, confidence)
     means, covs = result.filtered_means, result.filtered_covariances
 
     def yaw(state: jnp.ndarray) -> jnp.ndarray:
@@ -130,7 +145,7 @@ def test_pair_informs_heading_and_position_once(
 @pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
 @pytest.mark.parametrize(
     ("shift_m", "turn_rad"),
-    [(1.0, np.pi / 2), (0.0, np.pi)],
+    [(1.0, 0.8), (0.0, np.pi)],
     ids=["reflection", "swapped_labels"],
 )
 def test_rejected_pair_leaves_heading_alone(
@@ -190,6 +205,7 @@ def test_center_follows_the_more_confident_led(
     assert np.linalg.norm(position[0]) < 5e-4
 
 
+@pytest.mark.filterwarnings("ignore:.*led_distance:UserWarning")
 @pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
 def test_implausible_spacing_informs_position_only(
     run_filter, config_class, state_mode
@@ -255,4 +271,212 @@ def test_gate_thresholds_match_the_chi2_distribution(
 ) -> None:
     assert float(chi2_threshold(dof, probability)) == pytest.approx(
         chi2.ppf(probability, dof), rel=1e-3
+    )
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@pytest.mark.parametrize("shift_m", [(0.06, 0.0), (0.0, 0.08), (0.15, 0.0)])
+def test_reflection_of_one_led_does_not_move_the_rat(
+    run_filter, config_class, state_mode, shift_m: tuple[float, float]
+) -> None:
+    """LEDs further apart than they can be mean that one of them is not an LED."""
+
+    led1, led2 = _leds(np.zeros((90, 2)), np.zeros(90))
+    reflected = (np.arange(90) >= 40) & (np.arange(90) < 70)
+    led2 = led2 + np.where(reflected[:, None], shift_m, 0.0)
+    config = config_class(
+        state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
+    )
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    result = _filter(run_filter, config, led1, led2, prior)
+
+    np.testing.assert_array_equal(result.camera_rejected, reflected)
+    position = np.asarray(result.filtered_means)[:, :2]
+    assert np.linalg.norm(position, axis=1).max() < 2e-3
+
+
+@pytest.mark.filterwarnings("ignore:.*led_distance:UserWarning")
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_foreshortened_pair_still_shows_the_position(
+    run_filter, config_class, state_mode
+) -> None:
+    """A tilted head brings the LEDs closer together in the image."""
+
+    center, heading = np.zeros((60, 2)), np.zeros(60)
+    center[30:, 0] = 0.01
+    led1, led2 = _leds(center, heading, spacing=0.3 * SPACING)
+    config = config_class(
+        state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
+    )
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    result = _filter(run_filter, config, led1, led2, prior)
+
+    assert not np.asarray(result.camera_rejected).any()
+    assert np.asarray(result.filtered_means)[-1, 0] == pytest.approx(0.01, abs=2e-3)
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_wrong_led_distance_is_reported(run_filter, config_class, state_mode) -> None:
+    """Without a plausible spacing no pair shows a heading, which is easy to miss."""
+
+    leds = _leds(np.zeros((30, 2)), np.zeros(30), spacing=0.06)
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    with pytest.warns(UserWarning, match=r"led_distance.*0\.060"):
+        _filter(
+            run_filter,
+            config_class(state_mode=state_mode, led_distance=SPACING),
+            *leds,
+            prior,
+        )
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"led_distance": 0.06},
+        {"led_distance": None},
+        {"led_distance": SPACING, "use_heading_measurement": False},
+    ],
+    ids=["right", "estimated", "heading_not_used"],
+)
+def test_harmless_led_distance_is_not_reported(
+    run_filter, config_class, state_mode, settings: dict[str, Any]
+) -> None:
+    led1, led2 = _leds(np.zeros((30, 2)), np.zeros(30), spacing=0.06)
+    led2[:10] *= 3.0  # some reflections are normal
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _filter(
+            run_filter,
+            config_class(state_mode=state_mode, **settings),
+            led1,
+            led2,
+            prior,
+        )
+
+
+@pytest.mark.parametrize("shape", [(3, 4), (30, 2), (30,)])
+def test_heading_model_refuses_misshapen_confidence(shape: tuple[int, ...]) -> None:
+    """JAX would silently reuse the last row or broadcast."""
+
+    leds = _leds(np.zeros((30, 2)), np.zeros(30))
+
+    with pytest.raises(ValueError, match="conf_all"):
+        HeadingPseudoModel(
+            EKFConfig(led_distance=SPACING),
+            get_layout("2d_full"),
+            *leds,
+            conf_all=np.ones(shape),
+        )
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_two_positions_still_correct_the_heading(
+    run_filter, config_class, state_mode
+) -> None:
+    """Without the heading measurement a pair is used as two positions."""
+
+    config = config_class(
+        state_mode=state_mode,
+        led_distance=SPACING,
+        use_heading_measurement=False,
+        enable_zupt=False,
+    )
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    _, _, yaw, _ = _run(
+        run_filter, config, *_leds(np.zeros((60, 2)), np.full(60, 0.3)), prior
+    )
+
+    assert yaw[-1] == pytest.approx(0.3, abs=0.1)
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@pytest.mark.parametrize("leds_seen", ["both", "led1", "led2"])
+@pytest.mark.parametrize(("distance_sq", "is_rejected"), [(10.0, False), (13.5, True)])
+def test_position_is_judged_with_two_degrees_of_freedom(
+    run_filter,
+    config_class,
+    state_mode,
+    leds_seen: str,
+    distance_sq: float,
+    is_rejected: bool,
+) -> None:
+    """The threshold is 11.6 for a center or one LED; for four it would be 16."""
+
+    noise_pos, prior_var = 0.01**2, 0.02**2
+    center_noise = noise_pos / 2.0 if leds_seen == "both" else noise_pos
+    offset = np.sqrt(distance_sq * (prior_var + center_noise))
+    led1, led2 = _leds(np.array([[offset, 0.0]]), np.zeros(1))
+    if leds_seen == "led1":
+        led2[:] = np.nan
+    elif leds_seen == "led2":
+        led1[:] = np.nan
+    config = config_class(
+        state_mode=state_mode,
+        led_distance=SPACING,
+        measurement_noise_pos=noise_pos,
+        use_mahalanobis_gating=True,
+    )
+    prior = _prior(state_mode, position_var=prior_var, yaw_var=0.01**2)
+
+    result = _filter(run_filter, config, led1, led2, prior)
+
+    assert bool(result.camera_rejected[0]) is is_rejected
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_likelihood_is_that_of_the_center_and_the_heading(
+    run_filter, config_class, state_mode
+) -> None:
+    noise_pos, noise_heading = 0.005**2, 0.1**2
+    position_var, yaw_var = 0.02**2, 0.1**2
+    center, heading = np.array([[0.01, -0.02]]), np.array([0.15])
+    config = config_class(
+        state_mode=state_mode,
+        led_distance=SPACING,
+        measurement_noise_pos=noise_pos,
+        measurement_noise_heading=noise_heading,
+        enable_zupt=False,
+    )
+    prior = _prior(state_mode, position_var=position_var, yaw_var=yaw_var)
+
+    result = _filter(run_filter, config, *_leds(center, heading), prior)
+
+    expected = norm.logpdf(
+        center[0], scale=np.sqrt(position_var + noise_pos / 2.0)
+    ).sum() + norm.logpdf(heading[0], scale=np.sqrt(yaw_var + noise_heading))
+    assert result.marginal_loglik == pytest.approx(expected, abs=0.05)
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_rejected_frame_is_stored_as_predicted(
+    run_filter, config_class, state_mode
+) -> None:
+    """The doubt after a rejection only shows in the next prediction."""
+
+    center = np.zeros((40, 2))
+    center[30] = [0.0, 1.0]
+    config = config_class(
+        state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
+    )
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    result = _filter(run_filter, config, *_leds(center, np.zeros(40)), prior)
+
+    assert bool(result.camera_rejected[30])
+    np.testing.assert_array_equal(result.filtered_means[30], result.predicted_means[30])
+    np.testing.assert_array_equal(
+        result.filtered_covariances[30], result.predicted_covariances[30]
+    )
+    vx = get_layout(state_mode).vel_idx[0]
+    assert (
+        result.predicted_covariances[31, vx, vx]
+        > 10.0 * result.filtered_covariances[30, vx, vx]
     )

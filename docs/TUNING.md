@@ -199,7 +199,9 @@ An LED pair is used as two separate measurements: its center, with noise from
 `measurement_noise_pos`, and its heading, with noise from
 `measurement_noise_heading`. The heading noise is therefore not affected by
 `measurement_noise_pos`. For two LEDs `d` meters apart whose positions are each off
-by `s` meters, the heading variance is about `2 * s**2 / d**2`.
+by `s` meters, the heading variance is about `2 * s**2 / d**2`. The default of
+`0.05**2` stands for errors of only 1.4 mm at a spacing of 4 cm. For errors of 5 mm use
+about `0.03`, or the filter will be too sure of its heading.
 
 **When to adjust:**
 - **Increase R** if camera tracking is noisy (jittery LED detections)
@@ -378,7 +380,7 @@ cfg = EKFConfig(
 cfg = EKFConfig(
     use_heading_measurement=True,          # Extract heading from LED pair
     led_distance=0.04,                     # Auto-detect if None
-    led_distance_tolerance=0.3,            # Reject if spacing > 30% off
+    led_distance_tolerance=0.3,            # Ignore the heading if spacing > 30% off
     adaptive_heading_noise=True            # Increase R for poor geometry
 )
 ```
@@ -431,32 +433,55 @@ cfg = EKFConfig(
 - Transient LED swaps or residual outliers after pre-filter LED identity correction
 - Sparse LED reflections off walls
 
+This section is about the 2D EKF and UKF. The experimental 3D EKF accepts or rejects
+each frame as a whole and does not recover from repeated rejections.
+
 **What is judged:** The LED center is judged first. If it is rejected, nothing from
-that frame is used. Otherwise the heading is judged on its own, so swapped labels
-cost a frame its heading but not its position.
-A heading is never rejected for being off by what `measurement_noise_pos` and the
-LED spacing already allow, however small `measurement_noise_heading` is.
+that frame is used. The same happens if the LEDs are much further apart than
+`led_distance`, because one of them is then probably a reflection. Otherwise the
+heading is judged on its own, so swapped labels cost a frame its heading but not its
+position. The test allows at least for the heading error that `measurement_noise_pos`
+and the LED spacing imply, however small `measurement_noise_heading` is. A single LED
+is judged by its position. With `use_heading_measurement=False`, both positions are
+judged together.
 
 **What happens after a rejection:** The camera or the estimate may be the one that is
-wrong. The estimate stops where it is, zero-velocity updates pause, and its
-uncertainty grows until a camera that keeps disagreeing is believed. A reflection
-`d` meters away is ignored for roughly `d` seconds, so a 0.5 m jump that lasts 0.3 s
-is ignored, but one that lasts a second is followed. A reversed heading is followed
-within about 1.5 seconds. `camera_rejected` and `heading_rejected` on the filter result
-show the affected frames.
+wrong.
+
+- *Rejected positions:* The estimate waits where it is, and zero-velocity updates
+  pause. Its uncertainty covers the speed the animal had and grows ever faster, until a
+  camera that keeps disagreeing is believed. A resting animal that seems to jump by
+  0.5, 1, or 2 m is followed after about 0.5, 0.8, or 1.3 s. A brief reflection is
+  therefore ignored, and a long one is followed.
+- *Rejected heading:* From the second rejection in a row the heading becomes less
+  certain. The EKF follows a reversed heading after about 1.5 s, the UKF after 0.5 s.
+- *LEDs too far apart:* The frame is skipped as if the LEDs were hidden.
+
+These times are for the default threshold of 0.997. Stricter thresholds take longer: at
+0.95 the EKF needs about 3.5 s for a reversed heading.
+
+`camera_rejected` and `heading_rejected` on the filter result show the affected frames.
+Config runs save them in `filter_outputs.npz`.
 
 **Limits:**
 
-- Long or frequent reflections still get through. The smoother then spreads an accepted
-  one over the frames before it. Clean them up first (re-track, or mask the frames).
-- The check costs some accuracy in fast movements that the filter does not expect. If
+- Long or frequent reflections still get through, and so do reflections that move the
+  LED center by only a few centimeters. The smoother then spreads an accepted one over
+  the frames before it. Clean them up first (re-track, or mask the frames).
+- The check costs some accuracy in movements that the filter does not expect. If
   `camera_rejected` marks good frames, raise `process_noise_vel`.
 - With `use_heading_measurement=False`, the EKF cannot recover while its heading is
-  nearly reversed, and it keeps rejecting the camera. Keep the heading measurement on.
-- For SpikeGadgets/Trodes config runs, `outputs.run_safety_checks` may refuse a run that
-  uses the outlier check. The estimate jumps when it returns to the camera, which can
-  exceed `outputs.safety_max_speed_mps`, and the vision-only run it is compared with
-  still follows reflections. The templates therefore leave the outlier check off.
+  nearly reversed, and swapped labels cost the whole frame. Keep the heading
+  measurement on.
+- `2d_full` and `2d_cam_3d_imu` take the gravity of a tilted head for acceleration.
+  While the LEDs are hidden or skipped, the estimate can drift by meters in seconds,
+  and the check then rejects good frames until the estimate has caught up.
+- The check is on by default, except in `vision_only` config runs. For
+  SpikeGadgets/Trodes config runs, `outputs.run_safety_checks` may refuse a run that
+  uses it: the estimate jumps when it returns to the camera, which can exceed
+  `outputs.safety_max_speed_mps`, and the vision-only run it is compared with still
+  follows reflections. The templates therefore set
+  `filter.use_mahalanobis_gating: false`.
 
 **Configuration:**
 
@@ -468,9 +493,9 @@ cfg = EKFConfig(
 ```
 
 **Threshold probabilities:**
-- `0.95` → Reject ~5% of measurements (loose gate)
-- `0.99` → Reject ~1% of measurements (moderate gate)
-- `0.997` → Reject ~0.3% of measurements (tight gate, **recommended**)
+- `0.95` → Rejects ~5% of good measurements (strictest)
+- `0.99` → Rejects ~1% of good measurements
+- `0.997` → Rejects ~0.3% of good measurements (most tolerant, **recommended**)
 
 **Diagnostic:** Check **NIS (Normalized Innovation Squared)** in QA report. If many samples exceed threshold, increase `measurement_noise_pos`.
 
@@ -593,7 +618,7 @@ cfg = EKFConfig(
 
     # --- Heading Measurement ---
     use_heading_measurement=True,          # Use dual-LED heading constraint
-    led_distance_tolerance=0.3,            # Reject if spacing > 30% off
+    led_distance_tolerance=0.3,            # Ignore the heading if spacing > 30% off
     adaptive_heading_noise=True,           # Scale noise with geometry quality
 
     # --- Adaptive Q During Dropout ---

@@ -35,6 +35,7 @@ filter:
   state_mode: 2d_cam_6dof_imu_orientation
   enable_experimental_accel_translation: false
   use_gravity_orientation_update: true
+  use_mahalanobis_gating: false
 
 led_identity:
   # Trodes tells the LEDs apart by colour, so its labels rarely swap.

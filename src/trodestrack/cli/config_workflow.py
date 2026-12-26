@@ -200,6 +200,9 @@ def save_filter_outputs(run: ConfigFilterRun) -> None:
         "filtered_means": np.asarray(run.filter_result.filtered_means),
         "filtered_covariances": np.asarray(run.filter_result.filtered_covariances),
         "marginal_loglik": np.asarray(run.filter_result.marginal_loglik),
+        "usable_vision_mask": np.asarray(run.filter_result.usable_vision_mask),
+        "camera_rejected": np.asarray(run.filter_result.camera_rejected),
+        "heading_rejected": np.asarray(run.filter_result.heading_rejected),
     }
     if run.session.conf_cam is not None:
         bundle["conf_cam"] = run.session.conf_cam
