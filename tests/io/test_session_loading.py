@@ -136,7 +136,6 @@ outputs:
     session = load_session(load_session_config(config_path))
 
     assert session.U_imu.shape == (3, 6)
-    np.testing.assert_allclose(session.gyro_z_for_led_identity, session.U_imu[:, 2])
 
 
 def test_prepared_arrays_session_loads_and_writes_diagnostics(tmp_path):

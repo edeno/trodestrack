@@ -460,25 +460,6 @@ def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
 
 
 @pytest.mark.parametrize("mode", ["2d", "3d"])
-def test_led_identity_gets_the_yaw_rate(tmp_path: Path, mode: str) -> None:
-    recording = _recording()
-    sensor_to_body = MOUNTINGS["on_its_side"]
-    config = _write_session(
-        tmp_path,
-        recording,
-        sensor_to_body,
-        imu={"mode": mode, "sensor_to_body_rotation": sensor_to_body.tolist()},
-        state_mode="2d_full",
-    )
-
-    session = load_session(config)
-
-    np.testing.assert_allclose(
-        session.gyro_z_for_led_identity, recording.gyro_body[:, 2], atol=2e-3
-    )
-
-
-@pytest.mark.parametrize("mode", ["2d", "3d"])
 def test_gyro_undoes_label_swaps_after_hidden_leds(tmp_path: Path, mode: str) -> None:
     """The animal turns while the LEDs are hidden, so only the gyro shows a swap."""
     recording = _recording(duration_s=60.0)
@@ -486,12 +467,17 @@ def test_gyro_undoes_label_swaps_after_hidden_leds(tmp_path: Path, mode: str) ->
     swapped = (recording.t_cam // 5.0) % 2 == 1
     led1 = np.where(swapped[:, None], recording.led2, recording.led1)
     led2 = np.where(swapped[:, None], recording.led1, recording.led2)
+    sensor_to_body = MOUNTINGS["on_its_side"]
     config = _write_session(
         tmp_path,
         recording._replace(led1=led1, led2=led2),
-        np.eye(3),
+        sensor_to_body,
         led_visible=visible,
-        imu={"mode": mode, "run_calibration": False},
+        imu={
+            "mode": mode,
+            "run_calibration": False,
+            "sensor_to_body_rotation": sensor_to_body.tolist(),
+        },
         led_identity={"mode": "auto", "gyro_weight": 5.0},
         state_mode="2d_full",
     )

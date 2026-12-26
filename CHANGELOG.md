@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Accelerometer-driven translation is now checked against the sensor's estimated forward direction instead of per-axis correlations that ignored sign and axis. `imu.calibration_min_accel_axis_correlation_for_translation` applies to that estimate and defaults to 0.3 instead of 0.5.
 - **Breaking:** `ekf.update_step` and `ukf.update_step` return a third value, what the outlier check rejected. They take an optional `heading_model`.
 - `models.filter_common.initialize_state` no longer takes `dt_cam`.
+- `io.PreparedSession` no longer has `gyro_z_for_led_identity`. The LED identity correction takes the yaw rate from the session's IMU data.
 - **Breaking:** `io.ttl_events.per_frame_event_indices` returns `(indices, delays, diagnostics)`. Pass the delays to the EKF or UKF as `event_delays_per_frame`; without them events count as simultaneous with their frame. `EventChannel` has a matching `delays_per_frame`.
 - `UKFConfig` defaults to `alpha=0.5, kappa=0` instead of `alpha=1.732, kappa=1`. The old sigma points lay 5.7 standard deviations out, which wraps around for an unknown heading. `UKFConfig.aggressive()` still gives the old spread. With two LEDs results do not change measurably.
 - `ukf.update_heading` is now the same function as `ekf.update_heading` and no longer takes `config`.
