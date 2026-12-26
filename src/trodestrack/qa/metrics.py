@@ -774,7 +774,9 @@ def chi2_bounds(df: int, confidence: float = 0.95) -> tuple[float, float]:
     Notes:
         Common use cases:
         - df=2: Position-only updates (x, y)
-        - df=4: Dual-LED updates (x1, y1, x2, y2)
+        - df=4: LED pairs used as two positions (x1, y1, x2, y2), that is, with
+          ``use_heading_measurement=False``. Otherwise their center has df=2 and
+          their heading df=1.
         - df=5: Position + velocity (x, y, vx, vy, θ)
         - df=8: Full state (x, y, vx, vy, θ, b_gz, b_ax, b_ay)
 
@@ -829,7 +831,9 @@ def chi2_ci95(df: int) -> tuple[float, float]:
     Notes:
         Common use cases:
         - df=2: Position-only updates (x, y)
-        - df=4: Dual-LED updates (x1, y1, x2, y2)
+        - df=4: LED pairs used as two positions (x1, y1, x2, y2), that is, with
+          ``use_heading_measurement=False``. Otherwise their center has df=2 and
+          their heading df=1.
         - df=5: Position + velocity (x, y, vx, vy, θ)
         - df=8: Full state (x, y, vx, vy, θ, b_gz, b_ax, b_ay)
 

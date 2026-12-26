@@ -74,7 +74,9 @@ class FilterCoreConfig:
         Nominal LED spacing (m). If None, spacing is estimated from data.
 
     use_mahalanobis_gating : bool
-        Enable χ²-based outlier rejection on measurement updates.
+        Reject camera frames, or only their heading, that a χ² test finds too far
+        from the estimate, and frames whose LEDs are too far apart. The 2D filters
+        believe a camera that keeps disagreeing after a while.
     mahalanobis_threshold_prob : float
         Probability mass for χ² threshold (e.g., 0.997 ≈ 3σ).
 
@@ -1383,14 +1385,14 @@ def chi2_threshold(dof: int | jnp.ndarray, prob: float) -> jnp.ndarray:
     # Thresholds for dof=2 (single LED or LED center)
     threshold_2 = lax.select(
         jnp.abs(prob - 0.997) < 0.001,
-        11.618,  # 99.7% (3σ) - very tight gate
+        11.618,  # 99.7% (3σ)
         lax.select(
             jnp.abs(prob - 0.99) < 0.001,
-            9.210,  # 99% - tight gate
+            9.210,  # 99%
             lax.select(
                 jnp.abs(prob - 0.975) < 0.001,
-                7.378,  # 97.5% (2.5σ) - moderate gate
-                5.991,  # 95% (2σ) - loose gate (default fallback)
+                7.378,  # 97.5% (2.5σ)
+                5.991,  # 95% (2σ) (default fallback)
             ),
         ),
     )
@@ -1398,14 +1400,14 @@ def chi2_threshold(dof: int | jnp.ndarray, prob: float) -> jnp.ndarray:
     # Thresholds for dof=4 (dual LEDs)
     threshold_4 = lax.select(
         jnp.abs(prob - 0.997) < 0.001,
-        16.014,  # 99.7% (3σ) - very tight gate
+        16.014,  # 99.7% (3σ)
         lax.select(
             jnp.abs(prob - 0.99) < 0.001,
-            13.277,  # 99% - tight gate
+            13.277,  # 99%
             lax.select(
                 jnp.abs(prob - 0.975) < 0.001,
-                11.143,  # 97.5% (2.5σ) - moderate gate
-                9.488,  # 95% (2σ) - loose gate (default fallback)
+                11.143,  # 97.5% (2.5σ)
+                9.488,  # 95% (2σ) (default fallback)
             ),
         ),
     )

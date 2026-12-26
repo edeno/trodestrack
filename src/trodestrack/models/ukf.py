@@ -565,6 +565,10 @@ def update_step(
     The gate judges the center first: if it is rejected, the heading is not used
     either. A heading rejected on its own, as after a label swap, leaves the
     position update in place.
+
+    Pass ``heading_model`` instead of calling ``update_heading`` afterwards, which
+    would use the heading twice. Recovery from repeated rejections is done by the
+    filter loop, not here.
     """
     both_leds, only_led1, only_led2, _ = camera_model.subspace(frame_idx)
     has_led = jnp.asarray(observation_is_valid, dtype=bool) & (
