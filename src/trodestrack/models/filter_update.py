@@ -446,19 +446,21 @@ def _is_outlier(
     return config.use_mahalanobis_gating & ~(distance < threshold)
 
 
-def find_implausible_leds(
+def choose_leds(
     innovation: jnp.ndarray,
     S: jnp.ndarray,
     config: FilterCoreConfig,
     *,
     both_leds: jnp.ndarray,
+    only_led1: jnp.ndarray,
+    only_led2: jnp.ndarray,
     heading_model: HeadingPseudoModel | None,
     frame_idx: int,
-) -> jnp.ndarray:
-    """Find the LEDs that do not fit the estimate in a pair that is too far apart.
+) -> tuple[tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray], FrameRejection]:
+    """Choose the LEDs to update from, ignoring one of a pair that is too far apart.
 
     At least one LED of such a pair is probably a reflection. If only one does not
-    fit, it is that one. If neither fits, the estimate is wrong as well.
+    fit the estimate, it is that one. If neither fits, the estimate is wrong as well.
 
     Parameters
     ----------
@@ -468,8 +470,8 @@ def find_implausible_leds(
         Covariance of the innovation ``(4, 4)`` (m²).
     config : FilterCoreConfig
         Filter configuration with the gate settings.
-    both_leds : jnp.ndarray
-        Whether both LEDs are visible (boolean scalar).
+    both_leds, only_led1, only_led2 : jnp.ndarray
+        Which LEDs are visible (boolean scalars).
     heading_model : HeadingPseudoModel | None
         Heading measurement, which knows the LED spacing. Without it the spacing is
         not checked.
@@ -478,20 +480,28 @@ def find_implausible_leds(
 
     Returns
     -------
-    jnp.ndarray
-        Boolean ``(2,)``, LED1 first. Both are False if the outlier check is off, an
-        LED is missing, the spacing is possible, or both LEDs fit.
+    used : tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]
+        ``both_leds``, ``only_led1``, and ``only_led2`` for the LEDs to use.
+    rejection : FrameRejection
+        What the spacing rejected. Whatever is left is not judged yet.
     """
     if heading_model is None:
-        return jnp.zeros(2, dtype=bool)
+        return (both_leds, only_led1, only_led2), FrameRejection.none()
     residuals = innovation.reshape(2, 2)
     covariances = jnp.stack([S[:2, :2], S[2:, 2:]])
     distances = jax.vmap(lambda r, cov: r @ psd_solve(cov, r))(residuals, covariances)
-    return (
-        _is_outlier(distances, 2, config)
+    too_far_apart = (
+        config.use_mahalanobis_gating
         & both_leds
         & heading_model.leds_too_far_apart(frame_idx)
     )
+    misfits = too_far_apart & _is_outlier(distances, 2, config)
+    ignored = misfits & ~misfits[::-1]
+    rejection = FrameRejection.none()._replace(
+        camera=misfits.all(), spacing=too_far_apart & ~misfits.any(), leds=ignored
+    )
+    used = (both_leds & ~ignored.any(), only_led1 | ignored[1], only_led2 | ignored[0])
+    return used, rejection
 
 
 def finish_camera_update(
@@ -502,8 +512,7 @@ def finish_camera_update(
     config: FilterCoreConfig,
     *,
     dof: jnp.ndarray,
-    both_leds: jnp.ndarray,
-    implausible_leds: jnp.ndarray,
+    rejection: FrameRejection,
     heading_model: HeadingPseudoModel | None,
     frame_idx: int,
 ) -> tuple[FilterState, jnp.ndarray, FrameRejection]:
@@ -527,11 +536,8 @@ def finish_camera_update(
         Filter configuration with the gate settings.
     dof : jnp.ndarray
         Degrees of freedom of ``nis`` (integer scalar).
-    both_leds : jnp.ndarray
-        Whether both LEDs are visible (boolean scalar).
-    implausible_leds : jnp.ndarray
-        Result of ``find_implausible_leds`` ``(2,)``. If one is True, the position
-        update must have used the other LED only.
+    rejection : FrameRejection
+        What ``choose_leds`` rejected before the position update.
     heading_model : HeadingPseudoModel | None
         Heading measurement, None if the pair was used as two positions.
     frame_idx : int
@@ -546,28 +552,19 @@ def finish_camera_update(
     rejection : FrameRejection
         What the Mahalanobis gate rejected.
     """
-    spacing_rejected = jnp.asarray(False)
-    if heading_model is not None:
-        spacing_rejected = (
-            config.use_mahalanobis_gating
-            & both_leds
-            & ~implausible_leds.any()
-            & heading_model.leds_too_far_apart(frame_idx)
-        )
-    camera_rejected = implausible_leds.all() | (
-        _is_outlier(nis, dof, config) & ~spacing_rejected
+    camera_rejected = rejection.camera | (
+        _is_outlier(nis, dof, config) & ~rejection.spacing
     )
-    discards_frame = camera_rejected | spacing_rejected
+    rejection = rejection._replace(
+        camera=camera_rejected, leds=rejection.leds & ~camera_rejected
+    )
+    discards_frame = camera_rejected | rejection.spacing
     state = jax.tree.map(
         lambda old, new: jnp.where(discards_frame, old, new), prior, updated
     )
     log_lik = jnp.where(discards_frame, 0.0, log_lik)
     if heading_model is None:
-        return (
-            state,
-            log_lik,
-            FrameRejection.none()._replace(camera=camera_rejected),
-        )
+        return state, log_lik, rejection
 
     has_heading = heading_model.use_measurement(frame_idx) & ~discards_frame
     heading_rejected = has_heading & _is_outlier(
@@ -583,10 +580,5 @@ def finish_camera_update(
     return (
         state,
         log_lik + heading_log_lik,
-        FrameRejection.none()._replace(
-            camera=camera_rejected,
-            heading=heading_rejected,
-            spacing=spacing_rejected,
-            leds=implausible_leds & ~camera_rejected,
-        ),
+        rejection._replace(heading=heading_rejected),
     )

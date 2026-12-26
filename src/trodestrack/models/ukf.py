@@ -59,7 +59,7 @@ from trodestrack.models.filter_common import (
     wrap_angle,
 )
 from trodestrack.models.filter_update import (
-    find_implausible_leds,
+    choose_leds,
     finish_camera_update,
     ukf_projected_update,
 )
@@ -612,18 +612,16 @@ def update_step(
 
         # Get innovation from camera model (handles NaN → zero residual)
         led_innovation = camera_model.innovation(frame_idx, z_pred)
-        implausible = find_implausible_leds(
+        (uses_both, uses_led1, uses_led2), rejection = choose_leds(
             led_innovation,
             led_cov + jnp.diag(R_diag),
             config,
             both_leds=both_leds,
+            only_led1=only_led1,
+            only_led2=only_led2,
             heading_model=heading_model,
             frame_idx=frame_idx,
         )
-        # If neither LED is plausible, the frame is rejected whatever is used here.
-        uses_both = both_leds & (implausible[0] == implausible[1])
-        uses_led1 = only_led1 | (implausible[1] & ~implausible[0])
-        uses_led2 = only_led2 | (implausible[0] & ~implausible[1])
         use_center = uses_both & (heading_model is not None)
 
         transform, R_diag = led_center_transform(R_diag, use_center)
@@ -658,8 +656,7 @@ def update_step(
             log_lik,
             config,
             dof=dof,
-            both_leds=both_leds,
-            implausible_leds=implausible,
+            rejection=rejection,
             heading_model=heading_model,
             frame_idx=frame_idx,
         )

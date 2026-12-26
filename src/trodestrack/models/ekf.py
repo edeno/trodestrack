@@ -88,8 +88,8 @@ from trodestrack.models.filter_common import (
     wrap_angle,
 )
 from trodestrack.models.filter_update import (
+    choose_leds,
     ekf_projected_update,
-    find_implausible_leds,
     finish_camera_update,
 )
 from trodestrack.models.filter_update import (
@@ -754,18 +754,16 @@ def update_step(
         R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
 
         H_prior = camera_model.jacobian(prior.mean)
-        implausible = find_implausible_leds(
+        (uses_both, uses_led1, uses_led2), rejection = choose_leds(
             camera_model.innovation(frame_idx, camera_model.predict(prior.mean)),
             H_prior @ prior.cov @ H_prior.T + jnp.diag(R_diag),
             config,
             both_leds=both_leds,
+            only_led1=only_led1,
+            only_led2=only_led2,
             heading_model=heading_model,
             frame_idx=frame_idx,
         )
-        # If neither LED is plausible, the frame is rejected whatever is used here.
-        uses_both = both_leds & (implausible[0] == implausible[1])
-        uses_led1 = only_led1 | (implausible[1] & ~implausible[0])
-        uses_led2 = only_led2 | (implausible[0] & ~implausible[1])
         use_center = uses_both & (heading_model is not None)
         transform, R_diag = led_center_transform(R_diag, use_center)
 
@@ -825,8 +823,7 @@ def update_step(
             log_lik,
             config,
             dof=dof,
-            both_leds=both_leds,
-            implausible_leds=implausible,
+            rejection=rejection,
             heading_model=heading_model,
             frame_idx=frame_idx,
         )
