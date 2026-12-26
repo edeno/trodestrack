@@ -79,6 +79,7 @@ from trodestrack.models.filter_common import (
     validate_imu_input_shape,
     validate_initial_state,
     validate_timestamps,
+    warn_if_led_distance_is_implausible,
     wrap_angle,
 )
 from trodestrack.models.filter_update import ekf_projected_update
@@ -1074,6 +1075,13 @@ def extended_kalman_filter(
         config_for_filter = _with_led_distance(ekf_config, estimated_led_distance)
     else:
         config_for_filter = ekf_config
+        warn_if_led_distance_is_implausible(
+            Z_cam_led1_jax,
+            Z_cam_led2_jax,
+            mask_cam_jax,
+            config_for_filter,
+            func_name="extended_kalman_filter",
+        )
 
     # Initialize state
     assert config_for_filter.led_distance is not None, (

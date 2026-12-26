@@ -7,6 +7,7 @@ docstrings and include array shapes and physical units where applicable.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import ClassVar, NamedTuple
 
@@ -2867,6 +2868,50 @@ def estimate_led_spacing(
     # Fallback to 4 cm if no valid observations
     spacing = 0.04 if not np.isfinite(median_spacing) else float(median_spacing)
     return spacing
+
+
+def warn_if_led_distance_is_implausible(
+    Z_cam_led1: jnp.ndarray,
+    Z_cam_led2: jnp.ndarray,
+    mask_cam: jnp.ndarray,
+    config: FilterCoreConfig,
+    *,
+    func_name: str,
+) -> None:
+    """Warn if the LEDs are typically not ``led_distance`` apart.
+
+    Such pairs show no heading, and the outlier check rejects those that are too
+    far apart.
+
+    Parameters
+    ----------
+    Z_cam_led1, Z_cam_led2 : jnp.ndarray
+        LED positions ``(N_cam, 2)`` in meters.
+    mask_cam : jnp.ndarray
+        Camera validity mask ``(N_cam,)``.
+    config : FilterCoreConfig
+        Filter configuration with ``led_distance`` set.
+    func_name : str
+        Name of the filter for the message.
+    """
+    if not config.use_heading_measurement or config.led_distance is None:
+        return
+    distances = np.linalg.norm(np.asarray(Z_cam_led2) - np.asarray(Z_cam_led1), axis=1)
+    distances = distances[np.asarray(mask_cam, dtype=bool) & np.isfinite(distances)]
+    if distances.size == 0:
+        return
+    observed = float(np.median(distances))
+    tolerance = config.led_distance_tolerance
+    if abs(observed / config.led_distance - 1.0) < tolerance:
+        return
+    warnings.warn(
+        f"{func_name}: led_distance is {config.led_distance:.3f} m, but the LEDs are "
+        f"typically {observed:.3f} m apart. Pairs that differ by more than "
+        f"{tolerance:.0%} show no heading. Correct led_distance or the "
+        "meters-per-pixel scale, or set led_distance=None to estimate it.",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 # =============================================================================

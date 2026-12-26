@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -17,6 +18,7 @@ from trodestrack.models.filter_common import (
     chi2_threshold,
     state_yaw,
 )
+from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
 from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 
@@ -311,3 +313,62 @@ def test_foreshortened_pair_still_shows_the_position(
 
     assert not np.asarray(result.camera_rejected).any()
     assert np.asarray(result.filtered_means)[-1, 0] == pytest.approx(0.01, abs=2e-3)
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+def test_wrong_led_distance_is_reported(run_filter, config_class, state_mode) -> None:
+    """Without a plausible spacing no pair shows a heading, which is easy to miss."""
+
+    leds = _leds(np.zeros((30, 2)), np.zeros(30), spacing=0.06)
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    with pytest.warns(UserWarning, match=r"led_distance.*0\.060"):
+        _filter(
+            run_filter,
+            config_class(state_mode=state_mode, led_distance=SPACING),
+            *leds,
+            prior,
+        )
+
+
+@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"led_distance": 0.06},
+        {"led_distance": None},
+        {"led_distance": SPACING, "use_heading_measurement": False},
+    ],
+    ids=["right", "estimated", "heading_not_used"],
+)
+def test_harmless_led_distance_is_not_reported(
+    run_filter, config_class, state_mode, settings: dict[str, Any]
+) -> None:
+    led1, led2 = _leds(np.zeros((30, 2)), np.zeros(30), spacing=0.06)
+    led2[:10] *= 3.0  # some reflections are normal
+    prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _filter(
+            run_filter,
+            config_class(state_mode=state_mode, **settings),
+            led1,
+            led2,
+            prior,
+        )
+
+
+@pytest.mark.parametrize("shape", [(3, 4), (30, 2), (30,)])
+def test_heading_model_refuses_misshapen_confidence(shape: tuple[int, ...]) -> None:
+    """JAX would silently reuse the last row or broadcast."""
+
+    leds = _leds(np.zeros((30, 2)), np.zeros(30))
+
+    with pytest.raises(ValueError, match="conf_all"):
+        HeadingPseudoModel(
+            EKFConfig(led_distance=SPACING),
+            get_layout("2d_full"),
+            *leds,
+            conf_all=np.ones(shape),
+        )

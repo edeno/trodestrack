@@ -170,6 +170,11 @@ class HeadingPseudoModel:
                 "z_led1_all and z_led2_all must share shape (n_time, 2); "
                 f"got z_led1_all={z_led1_arr.shape}, z_led2_all={z_led2_arr.shape}."
             )
+        if conf_all is not None and jnp.shape(conf_all) != (z_led1_arr.shape[0], 4):
+            raise ValueError(
+                "conf_all must have shape (n_time, 4) matching z_led1_all; got "
+                f"{jnp.shape(conf_all)} for n_time={z_led1_arr.shape[0]}."
+            )
 
         self.config = config
         self.layout = layout
