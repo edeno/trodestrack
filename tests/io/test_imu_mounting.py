@@ -172,6 +172,38 @@ def test_scale_is_undetermined_without_turning() -> None:
     assert np.isnan(estimate.gyro_scale_ratio)
 
 
+def test_scale_is_right_for_an_animal_that_keeps_circling_one_way() -> None:
+    """Net turning is motion, not gyro bias."""
+    recording = _recording()
+    circling = 1.0 * recording.t_cam
+    c, s = np.cos(circling), np.sin(circling)
+    turn = np.array([[c, -s], [s, c]])
+    recording.gyro_body[:, 2] += 1.0
+    leds = [
+        np.einsum("ijt,tj->ti", turn, led - 0.5) + 0.5
+        for led in (recording.led1, recording.led2)
+    ]
+
+    # Accelerometer readings of this circling differ, but only gravity matters here
+    estimate = _estimate(
+        recording._replace(led1=leds[0], led2=leds[1]),
+        recording.gyro_body,
+        recording.accel_body,
+    )
+
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+
+
+def test_scale_is_right_despite_a_large_gyro_offset() -> None:
+    recording = _recording(turning=0.3)
+
+    estimate = _estimate(
+        recording, recording.gyro_body + [0.0, 0.0, 0.3], recording.accel_body
+    )
+
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+
+
 def test_led_dropouts_do_not_bias_the_estimate() -> None:
     recording = _recording()
     hidden = (recording.t_cam % 7.0) < 1.0
