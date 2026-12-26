@@ -21,6 +21,11 @@ from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 
 LED_DISTANCE = 0.04
 
+ekf_and_ukf = pytest.mark.parametrize(
+    ("run_filter", "config"),
+    [(extended_kalman_filter, EKFConfig), (unscented_kalman_filter, UKFConfig)],
+)
+
 
 def _led_pair(center: np.ndarray, heading: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     half = 0.5 * LED_DISTANCE * np.column_stack([np.cos(heading), np.sin(heading)])
@@ -46,10 +51,7 @@ def test_starting_velocity_is_covered_by_its_uncertainty(speed: float) -> None:
     assert np.mean(normalized) < 2.0
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "config"),
-    [(extended_kalman_filter, EKFConfig), (unscented_kalman_filter, UKFConfig)],
-)
+@ekf_and_ukf
 def test_first_frame_is_used_once(run_filter, config) -> None:
     """After one frame the position is as uncertain as that frame's LED center."""
     t_cam = np.arange(3) / 30.0
@@ -73,10 +75,7 @@ def test_first_frame_is_used_once(run_filter, config) -> None:
 RUNNING_SPEED = 3.0  # m/s, about as fast as a rat can run
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "config"),
-    [(extended_kalman_filter, EKFConfig), (unscented_kalman_filter, UKFConfig)],
-)
+@ekf_and_ukf
 def test_rat_already_running_at_the_start_is_not_rejected(run_filter, config) -> None:
     """The first frame shows no speed, so the second may be far from the first."""
     t_cam = np.arange(30) / 30.0
@@ -186,10 +185,7 @@ def test_iterated_update_crosses_plus_minus_pi(prior_heading: float) -> None:
 
 
 @pytest.mark.parametrize("hidden_s", [0.5, 2.0])
-@pytest.mark.parametrize(
-    ("run_filter", "config"),
-    [(extended_kalman_filter, EKFConfig), (unscented_kalman_filter, UKFConfig)],
-)
+@ekf_and_ukf
 def test_start_is_unknown_while_the_leds_are_hidden(
     run_filter, config, hidden_s: float
 ) -> None:

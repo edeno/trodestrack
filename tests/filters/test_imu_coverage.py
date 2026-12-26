@@ -321,7 +321,7 @@ def _estimate(
     bias_idx = layout.bias_gyro_idx[-1]
     return Estimate(
         position=np.asarray(means)[:, :2],
-        yaw=np.array([float(state_yaw(mean, layout)) for mean in means]),
+        yaw=np.asarray(jax.vmap(lambda mean: state_yaw(mean, layout))(means)),
         yaw_sd=np.sqrt(np.einsum("ti,tij,tj->t", gradient, covs, gradient)),
         gyro_z_bias=np.asarray(means)[:, bias_idx],
         gyro_z_bias_variance=covs[:, bias_idx, bias_idx],

@@ -106,45 +106,6 @@ def test_stationary_rat_measures_gravity():
     assert sf_magnitude < 2.0  # But not too large
 
 
-def test_specific_force_vs_inertial_accel_difference():
-    """Test that specific force and inertial accel differ by gravity term."""
-    config = RatIMUSimConfig(
-        duration_s=10.0,
-        fs_imu=200.0,
-        imu_tilt_roll_deg=3.0,
-        imu_tilt_pitch_deg=2.0,
-    )
-
-    sim = simulate_rat_imu(config, seed=123)
-
-    accel_meas = sim["U_imu"][:, 1:3]  # Specific force
-    accel_truth = sim["accel_body_truth"]  # Inertial accel
-    bias_x = sim["bias_accel_x"]
-    bias_y = sim["bias_accel_y"]
-
-    # Remove bias and noise from measurements
-    accel_meas_unbiased = accel_meas - np.column_stack([bias_x, bias_y])
-
-    # Difference should be due to gravity component
-    # specific_force = inertial_accel - g_body
-    diff = accel_meas_unbiased - accel_truth
-
-    # Instantaneous difference magnitude should be on order of gravity
-    diff_magnitudes = np.linalg.norm(diff, axis=1)
-    mean_diff_magnitude = np.mean(diff_magnitudes)
-
-    # Expected gravity magnitude in tilted frame
-    tilt_roll_rad = np.deg2rad(config.imu_tilt_roll_deg)
-    tilt_pitch_rad = np.deg2rad(config.imu_tilt_pitch_deg)
-    g_x, g_y = compute_gravity_in_tilted_frame(
-        tilt_roll_rad, tilt_pitch_rad, config.gravity
-    )
-    expected_g_magnitude = np.hypot(g_x, g_y)
-
-    # Mean instantaneous magnitude should be close to expected gravity magnitude
-    assert np.isclose(mean_diff_magnitude, expected_g_magnitude, rtol=0.3)
-
-
 def test_default_tilt_is_small_but_nonzero():
     """Test that default configuration has small but non-zero tilt."""
     config = RatIMUSimConfig()

@@ -174,16 +174,15 @@ def test_scale_is_undetermined_without_turning() -> None:
 
 def test_scale_is_undetermined_for_a_perfectly_still_recording() -> None:
     recording = _recording()
-    n_cam = recording.t_cam.size
+    still = recording._replace(
+        led1=np.zeros_like(recording.led1),
+        led2=np.zeros_like(recording.led2) + [0.04, 0.0],
+    )
 
-    estimate = estimate_imu_mounting(
-        t_imu=recording.t_imu,
-        gyro_xyz=np.zeros_like(recording.gyro_body),
-        accel_xyz=np.tile([0.0, 0.0, -GRAVITY], (recording.t_imu.size, 1)),
-        t_cam=recording.t_cam,
-        led1=np.zeros((n_cam, 2)),
-        led2=np.tile([0.04, 0.0], (n_cam, 1)),
-        gravity_body=(0.0, 0.0, -GRAVITY),
+    estimate = _estimate(
+        still,
+        np.zeros_like(recording.gyro_body),
+        np.zeros_like(recording.accel_body) + GRAVITY_BODY,
     )
 
     assert np.isnan(estimate.gyro_scale_ratio)
@@ -403,14 +402,9 @@ def test_unchecked_clock_is_reported(tmp_path: Path) -> None:
     noisy = recording.gyro_body + rng.normal(0.0, 8.0, recording.gyro_body.shape)
     checked, unchecked = (
         load_session(
-            _write_session(
-                tmp_path, recording._replace(gyro_body=gyro), np.eye(3), imu=imu
-            )
+            _write_session(tmp_path, recording._replace(gyro_body=gyro), np.eye(3))
         )
-        for gyro, imu in (
-            (recording.gyro_body, {}),
-            (noisy, {}),
-        )
+        for gyro in (recording.gyro_body, noisy)
     )
 
     assert "imu_clock_check" not in checked.diagnostics

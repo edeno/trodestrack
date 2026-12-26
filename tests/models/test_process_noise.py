@@ -76,8 +76,6 @@ def reference_Q(
 
 
 def test_assemble_Q_matches_reference_when_vision_present():
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=True,
         reduce_imu_noise_during_blackout=True,
@@ -94,8 +92,6 @@ def test_assemble_Q_matches_reference_when_vision_present():
 
 
 def test_assemble_Q_matches_reference_in_blackout_with_bias_freeze():
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=True,
         reduce_imu_noise_during_blackout=True,
@@ -117,8 +113,6 @@ def test_assemble_Q_matches_reference_in_blackout_with_bias_freeze():
 
 
 def test_assemble_Q_zeroes_bias_blocks_when_freeze_enabled():
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         freeze_bias_during_blackout=True,
         adaptive_q_during_dropout=False,
@@ -195,8 +189,6 @@ def test_input_noise_cov_matches_density_to_sample_std():
 
 def test_assemble_Q_14d_quaternion_mode_uses_gyro_noise_density():
     """Quaternion Q should not ignore full-gyro input noise."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg_low = EKFConfig(
         state_mode="2d_cam_6dof_imu_orientation",
         imu_gyro_noise_density=1e-6,
@@ -222,8 +214,6 @@ def test_assemble_Q_14d_quaternion_mode_uses_gyro_noise_density():
 
 def test_assemble_Q_14d_accel_translation_uses_accel_noise_density():
     """Experimental accel translation should include accel input noise in Q."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg_low = EKFConfig(
         state_mode="2d_cam_6dof_imu_orientation",
         enable_experimental_accel_translation=True,
@@ -250,8 +240,6 @@ def test_assemble_Q_14d_accel_translation_uses_accel_noise_density():
 
 def test_assemble_Q_16d_3d_mode_maps_accel_noise_to_z_velocity():
     """Full 3D mode should include z accel input noise in Q."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg_low = EKFConfig(
         state_mode="3d_cam_6dof_imu",
         enable_experimental_accel_translation=True,
@@ -279,8 +267,6 @@ def test_assemble_Q_16d_3d_mode_maps_accel_noise_to_z_velocity():
 
 def test_assemble_Q_for_10d_state_with_3d_accel():
     """Test assemble_Q() with 10D state (2D pos + 3D vel + 3D accel bias)."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
@@ -310,8 +296,6 @@ def test_assemble_Q_for_10d_state_with_3d_accel():
 
 def test_assemble_Q_10d_with_blackout_scaling():
     """Test that 10D state respects blackout scaling for all 3 accel bias terms."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=True,
         dropout_q_pos_multiplier=10.0,
@@ -345,8 +329,6 @@ def test_assemble_Q_10d_with_blackout_scaling():
 
 def test_assemble_Q_10d_freezes_all_biases_during_blackout():
     """Test that freeze_bias_during_blackout zeros all 4 bias terms in 10D state."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         freeze_bias_during_blackout=True,
         adaptive_q_during_dropout=False,
@@ -390,8 +372,6 @@ def _assert_symmetric_psd(Q: jnp.ndarray, atol: float = 1e-6) -> None:
 def test_assemble_Q_symmetric_and_psd(
     n: int, state_mode: str, has_vision: bool
 ) -> None:
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(state_mode=state_mode)
     Q = assemble_Q(
         cfg, theta=0.7, dt=0.005, n=n, has_vision=has_vision, dtype=jnp.float32
@@ -409,8 +389,6 @@ def test_assemble_Q_scales_linearly_with_dt_when_imu_noise_off() -> None:
     so we suppress it via tiny gyro/accel densities to isolate the
     process diffusion term.
     """
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
@@ -436,8 +414,6 @@ def test_assemble_Q_scales_linearly_with_dt_when_imu_noise_off() -> None:
 @pytest.mark.parametrize("which", ["gyro", "accel"])
 def test_assemble_Q_monotonic_in_imu_noise_density(which: str) -> None:
     """Doubling an IMU noise density must not decrease the corresponding Q block."""
-    from trodestrack.models.process_noise import assemble_Q
-
     kwargs_low = {"imu_gyro_noise_density": 1e-3, "imu_accel_noise_density": 1e-3}
     kwargs_high = dict(kwargs_low)
     if which == "gyro":
@@ -484,8 +460,6 @@ def test_assemble_Q_rotation_invariant_for_diagonal_process_terms() -> None:
     theta. With IMU input noise suppressed, Q should be identical across
     theta values.
     """
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
