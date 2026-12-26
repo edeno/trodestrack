@@ -33,7 +33,6 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array, lax, tree_util, vmap
 
-from trodestrack.models.ekf import update_heading
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
     FilterState,
@@ -62,6 +61,9 @@ from trodestrack.models.filter_common import (
 from trodestrack.models.filter_update import (
     finish_camera_update,
     ukf_projected_update,
+)
+from trodestrack.models.filter_update import (
+    update_heading as update_heading,
 )
 from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.sensors.camera_position import CameraPositionModel
@@ -627,7 +629,6 @@ def update_step(
             both_leds=both_leds,
             heading_model=heading_model,
             frame_idx=frame_idx,
-            update_heading=update_heading,
         )
 
     return lax.cond(has_led, do_update, no_update, state)

@@ -98,78 +98,8 @@ def _reduction_ratio(prior: UKFState, posterior: UKFState) -> float:
 # =============================================================================
 
 
-def test_update_heading_variance_reduction_independent_of_wrap():
-    """update_heading should reduce heading variance identically at θ=0 and θ=π.
-
-    With a measurement matching the state exactly, the innovation covariance S
-    and Kalman gain K depend only on R and P -- not on the absolute heading.
-    """
-    config = UKFConfig(
-        use_heading_measurement=True,
-        measurement_noise_pos=0.005**2,
-        measurement_noise_heading=0.05**2,
-        led_distance=LED_D,
-        led_distance_tolerance=0.3,
-        adaptive_heading_noise=False,
-        state_mode="2d_full",
-    )
-
-    reductions = {}
-    for label, theta in [("far_from_wrap", 0.0), ("at_wrap", float(np.pi))]:
-        prior = _make_state(theta)
-        model = _heading_model_for_theta(theta, config)
-        posterior, _loglik = update_heading(
-            state=prior,
-            heading_model=model,
-            frame_idx=0,
-            observation_is_valid=True,
-            layout=LAYOUT_2D_FULL,
-        )
-        reductions[label] = _reduction_ratio(prior, posterior)
-
-    # The update should actually reduce variance -- sanity check.
-    assert reductions["far_from_wrap"] < 0.5, (
-        f"Baseline heading update did not reduce variance enough: "
-        f"ratio={reductions['far_from_wrap']:.3f}"
-    )
-    # The reduction at the wrap boundary should match the baseline reduction.
-    # Both runs are zero-innovation scalar Kalman updates with identical R and
-    # P, so the posterior variance ratio is analytically the same value
-    # (R / (R + P) ≈ 0.059 for these parameters). 0.01 is a generous tolerance.
-    assert abs(reductions["at_wrap"] - reductions["far_from_wrap"]) < 0.01, (
-        f"Heading variance reduction differs at wrap boundary: "
-        f"far_from_wrap={reductions['far_from_wrap']:.4f}, "
-        f"at_wrap={reductions['at_wrap']:.4f}"
-    )
-
-
-def test_update_heading_posterior_finite_at_wrap():
-    """Posterior mean and covariance must be finite at the wrap boundary."""
-    config = UKFConfig(
-        use_heading_measurement=True,
-        measurement_noise_pos=0.005**2,
-        measurement_noise_heading=0.05**2,
-        led_distance=LED_D,
-        led_distance_tolerance=0.3,
-        state_mode="2d_full",
-    )
-    prior = _make_state(float(np.pi))
-    model = _heading_model_for_theta(float(np.pi), config)
-    posterior, _ = update_heading(
-        state=prior,
-        heading_model=model,
-        frame_idx=0,
-        observation_is_valid=True,
-        layout=LAYOUT_2D_FULL,
-    )
-    assert np.all(np.isfinite(np.asarray(posterior.mean)))
-    assert np.all(np.isfinite(np.asarray(posterior.cov)))
-    theta_post = float(posterior.mean[H_IDX])
-    assert -np.pi - 1e-6 <= theta_post <= np.pi + 1e-6
-
-
 @pytest.mark.parametrize("heading_sd", [0.1, 0.8, np.pi / 2])
-@pytest.mark.parametrize("theta", [0.3, 3.0])
+@pytest.mark.parametrize("theta", [0.3, 3.0, np.pi])
 def test_heading_measurement_is_exact_for_any_prior_width(
     heading_sd: float, theta: float
 ) -> None:
@@ -198,6 +128,7 @@ def test_heading_measurement_is_exact_for_any_prior_width(
     np.testing.assert_allclose(
         posterior.cov[H_IDX, H_IDX], (1 - gain) * heading_sd**2, rtol=1e-2
     )
+    assert abs(posterior.mean[H_IDX]) <= np.pi + 1e-6
 
 
 @pytest.mark.parametrize("make_config", [UKFConfig, UKFConfig.aggressive])

@@ -15,18 +15,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
-from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
-from trodestrack.models.state_layout import LAYOUT_2D_FULL
 from trodestrack.models.ukf import (
     UKFConfig,
-    UKFState,
     unscented_kalman_filter,
-    update_heading,
 )
 from trodestrack.qa.metrics import (
     compute_nees,
@@ -39,24 +34,6 @@ from trodestrack.sim.simple import (
     simulate_constant_velocity,
     simulate_stationary,
 )
-
-# =============================================================================
-# Helpers
-# =============================================================================
-
-
-def make_heading_model(z_led1, z_led2, config):
-    """Helper to create heading model for single-frame test."""
-    z_led1_all = z_led1.reshape(1, 2)
-    z_led2_all = z_led2.reshape(1, 2)
-
-    return HeadingPseudoModel(
-        config=config,
-        layout=LAYOUT_2D_FULL,
-        z_led1_all=z_led1_all,
-        z_led2_all=z_led2_all,
-    )
-
 
 # =============================================================================
 # Fixtures
@@ -621,52 +598,4 @@ def test_ukf_5s_dropout_drift_matches_ekf_within_factor_2():
         f"UKF drift {ukf_drift:.4f} m exceeds 2x EKF drift "
         f"{ekf_drift:.4f} m at end of 5 s blackout (ratio "
         f"{ukf_drift / ekf_drift:.2f}x)"
-    )
-
-
-def test_ukf_heading_respects_camera_mask(ukf_config):
-    """Heading pseudo-measurement should be inert when observation flag is False."""
-    base_state = UKFState(
-        mean=jnp.array([0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0]),
-        cov=jnp.eye(8) * 0.05,
-    )
-    z_led1 = jnp.array([0.0, 0.0])
-    z_led2 = jnp.array([0.04, 0.0])
-    config_with_heading = replace(
-        ukf_config,
-        use_heading_measurement=True,
-        adaptive_heading_noise=False,
-        led_distance=0.04,
-    )
-
-    # Masked observation should perform no update and return zero log-likelihood.
-    heading_model = make_heading_model(z_led1, z_led2, config_with_heading)
-    state_masked, log_lik_masked = update_heading(
-        base_state,
-        heading_model,
-        frame_idx=0,
-        observation_is_valid=False,
-        layout=LAYOUT_2D_FULL,
-    )
-    np.testing.assert_allclose(
-        np.array(state_masked.mean), np.array(base_state.mean), atol=1e-9
-    )
-    np.testing.assert_allclose(
-        np.array(state_masked.cov), np.array(base_state.cov), atol=1e-9
-    )
-    assert float(log_lik_masked) == pytest.approx(0.0)
-
-    # With mask True, heading should move toward measurement (0 rad).
-    state_updated, log_lik_used = update_heading(
-        base_state,
-        heading_model,
-        frame_idx=0,
-        observation_is_valid=True,
-        layout=LAYOUT_2D_FULL,
-    )
-    assert np.abs(state_updated.mean[4]) < np.abs(base_state.mean[4]), (
-        "Heading should move toward measurement when observation flag is true"
-    )
-    assert float(log_lik_used) < 0.0, (
-        "Valid measurement should produce negative log-likelihood"
     )

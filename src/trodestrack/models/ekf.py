@@ -88,6 +88,9 @@ from trodestrack.models.filter_update import (
     ekf_projected_update,
     finish_camera_update,
 )
+from trodestrack.models.filter_update import (
+    update_heading as update_heading,
+)
 from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.quaternion import rotate_vector_world_to_body
 from trodestrack.models.sensors.camera_position import CameraPositionModel
@@ -801,97 +804,9 @@ def update_step(
             both_leds=both_leds,
             heading_model=heading_model,
             frame_idx=frame_idx,
-            update_heading=update_heading,
         )
 
     return lax.cond(has_led, do_update, no_update, state)
-
-
-def update_heading(
-    state: EKFState,
-    heading_model: HeadingPseudoModel,
-    frame_idx: int,
-    observation_is_valid: bool | jnp.ndarray,
-    *,
-    layout: StateLayout,
-) -> tuple[EKFState, jnp.ndarray]:
-    """Apply 1D heading pseudo-measurement update using heading model.
-
-    Parameters
-    ----------
-    state : EKFState
-        Current state (after position update).
-    heading_model : HeadingPseudoModel
-        Heading measurement model with preallocated frame data.
-    frame_idx : int
-        Current frame index.
-    observation_is_valid : bool | jnp.ndarray
-        Camera validity flag (False skips update entirely).
-    layout : StateLayout
-        State index mapping.
-
-    Returns
-    -------
-    state : EKFState
-        Updated state.
-    log_likelihood : jnp.ndarray
-        Heading measurement log-likelihood (scalar), zero if not updated.
-
-    Notes
-    -----
-    Invalid heading geometry is skipped exactly. Large-R gating alone is not a
-    no-op when heading covariance is large.
-    """
-    observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
-
-    def no_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
-        return state_in, jnp.array(0.0, dtype=state_in.mean.dtype)
-
-    def do_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
-        use_heading = heading_model.use_measurement(frame_idx)
-
-        def apply_update(state_valid: EKFState) -> tuple[EKFState, jnp.ndarray]:
-            m, P = state_valid.mean, state_valid.cov
-
-            # Get heading prediction from model
-            h_pred_vec = heading_model.predict(m)  # (1,)
-
-            # Get innovation from model (already angle-wrapped)
-            innovation_vec = heading_model.innovation(frame_idx, h_pred_vec)  # (1,)
-            innov = innovation_vec[0]
-
-            # Get measurement covariance from model
-            R_mat = heading_model.meas_cov(frame_idx)  # (1, 1)
-
-            # Get Jacobian from model
-            H = heading_model.jacobian(m)  # (1, n)
-
-            # Innovation covariance (1x1 matrix)
-            S = H @ P @ H.T + R_mat
-
-            # Kalman gain (n, 1)
-            K = psd_solve(S, H @ P).T
-
-            # Mean update
-            m_upd = m + (K @ jnp.array([[innov]])).ravel()
-
-            # Wrap scalar heading or normalize quaternion after update
-            m_upd = normalize_state_orientation(m_upd, layout)
-
-            # Covariance update using Joseph form
-            P_upd = joseph_update(P, K, H, R_mat)
-
-            # Log-likelihood
-            S_scalar = S[0, 0]
-            log_lik = -0.5 * (
-                jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + innov**2 / S_scalar
-            )
-
-            return EKFState(m_upd, P_upd), log_lik
-
-        return lax.cond(use_heading, apply_update, no_update, state_in)
-
-    return lax.cond(observation_flag, do_update, no_update, state)
 
 
 # =============================================================================
