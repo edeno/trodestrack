@@ -10,6 +10,17 @@ import numpy as np
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from trodestrack.models.state_layout import get_layout
+
+# Modes that ``trodestrack filter`` and ``smooth`` can run
+SessionStateMode = Literal[
+    "vision_only",
+    "2d_full",
+    "2d_cam_3d_imu",
+    "2d_cam_6dof_imu_orientation",
+]
+SESSION_STATE_MODES: tuple[str, ...] = get_args(SessionStateMode)
+
 
 class InputsConfig(BaseModel):
     """Input file locations and format selection."""
@@ -141,9 +152,7 @@ class IMUConfig(BaseModel):
     # Largest accepted delay between gyro and LED turns. Estimates for recorded
     # sessions vary by up to 0.05 s; at 0.1 s the heading error is several times larger.
     calibration_max_lag_s: float = Field(default=0.1, gt=0.0)
-    # Largest accepted tilt of the sensor. By default 60 degrees if the state mode
-    # keeps track of the tilt, and 15 if not: the gyro axis then misses 1 - cos(tilt)
-    # of each turn, about 3% at 15 degrees.
+    # Largest accepted tilt of the sensor; ``SessionConfig`` fills in the default.
     calibration_max_tilt_deg: float | None = Field(default=None, gt=0.0, le=180.0)
     calibration_max_forward_offset_deg_for_translation: float = Field(
         default=20.0, gt=0.0, le=180.0
@@ -260,12 +269,7 @@ class FilterConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    state_mode: Literal[
-        "vision_only",
-        "2d_full",
-        "2d_cam_3d_imu",
-        "2d_cam_6dof_imu_orientation",
-    ] = "2d_cam_6dof_imu_orientation"
+    state_mode: SessionStateMode = "2d_cam_6dof_imu_orientation"
     led_distance: float | None = None
     use_heading_measurement: bool | None = None
     process_noise_pos: float | None = None
@@ -576,6 +580,16 @@ class SessionConfig(BaseModel):
     outputs: OutputsConfig = Field(default_factory=OutputsConfig)
     led_identity: LedIdentityConfig = Field(default_factory=LedIdentityConfig)
     ttl_events: TTLEventsConfig | None = None
+
+    @model_validator(mode="after")
+    def _default_max_tilt(self) -> SessionConfig:
+        # A mode with one gyro axis misses 1 - cos(tilt) of each turn, 3% at 15 degrees
+        if self.imu.calibration_max_tilt_deg is None:
+            knows_tilt = get_layout(self.filter.state_mode).has_quaternion_orientation
+            self.imu = self.imu.model_copy(
+                update={"calibration_max_tilt_deg": 60.0 if knows_tilt else 15.0}
+            )
+        return self
 
     @model_validator(mode="after")
     def _default_trodes_gravity(self) -> SessionConfig:

@@ -40,7 +40,6 @@ from trodestrack.cli.config_workflow import (
     write_config_metadata,
 )
 from trodestrack.cli.utils import (
-    ARRAY_STATE_MODES,
     friendly_cli_errors,
     load_data_file,
     require_cli_inputs,
@@ -48,6 +47,7 @@ from trodestrack.cli.utils import (
     validate_finite_array,
     validate_monotonic_timestamps,
 )
+from trodestrack.config.schemas import SESSION_STATE_MODES
 from trodestrack.io import write_session_diagnostics
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
 from trodestrack.models.filter_common import (
@@ -244,16 +244,13 @@ producing lower-variance trajectories than forward filtering alone.
         "--state-mode",
         type=str,
         default=None,
-        choices=ARRAY_STATE_MODES,
+        choices=SESSION_STATE_MODES,
         help=(
             f"State vector layout (default: {_FILTER_DEFAULTS.state_mode}). "
             "The default requires a 6-channel IMU "
             "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z]. "
             "Alternatives: 2d_full / vision_only / "
-            "2d_cam_3d_imu use a 3-channel IMU [gyro_z, accel_x, accel_y]; "
-            "the 3D layouts (3d_euler / 3d_quat / 3d_cam_6dof_imu) "
-            "require the experimental `extended_kalman_filter_3d` "
-            "entry point and are not runnable through this CLI."
+            "2d_cam_3d_imu use a 3-channel IMU [gyro_z, accel_x, accel_y]."
         ),
     )
 

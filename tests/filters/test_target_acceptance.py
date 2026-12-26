@@ -214,28 +214,32 @@ def test_tier0_circular_ekf_heading():
 # Tier 3: Realistic Rat IMU Simulation with EKF
 # =============================================================================
 
+RAT_CONFIG = RatIMUSimConfig(
+    duration_s=30.0,
+    fs_imu=200.0,
+    fs_cam=30.0,
+    cam_dropout_prob=0.0,
+    gyro_noise_density=0.000175,  # MPU-9250: 0.01 °/s/√Hz
+    accel_noise_density=0.001961,  # MPU-9250: 0.2 mg/√Hz
+    gyro_bias_rw_density=7.6e-07,  # MPU-9250: realistic bias random walk
+    accel_bias_rw_density=2.4e-09,  # MPU-9250: realistic bias random walk
+    cam_sigma_m=0.005,  # 5mm camera noise
+    use_second_led=True,
+)
+
+
+@pytest.fixture(scope="module")
+def rat_sim() -> dict:
+    return simulate_rat_imu(config=RAT_CONFIG, seed=42)
+
 
 @pytest.mark.slow
-def test_tier3_rat_imu_ekf_position():
+def test_tier3_rat_imu_ekf_position(rat_sim: dict):
     """Tier 3: Rat IMU - EKF position RMSE should meet the target (<=0.02m).
 
     Runtime (observed locally): ~23.0 s
     """
-    config = RatIMUSimConfig(
-        duration_s=30.0,
-        fs_imu=200.0,
-        fs_cam=30.0,
-        cam_dropout_prob=0.0,
-        gyro_noise_density=0.000175,  # MPU-9250: 0.01 °/s/√Hz
-        accel_noise_density=0.001961,  # MPU-9250: 0.2 mg/√Hz
-        gyro_bias_rw_density=7.6e-07,  # MPU-9250: realistic bias random walk
-        accel_bias_rw_density=2.4e-09,  # MPU-9250: realistic bias random walk
-        cam_sigma_m=0.005,  # 5mm camera noise
-        use_second_led=True,
-    )
-    sim_data = simulate_rat_imu(config=config, seed=42)
-
-    result = run_ekf_on_sim(sim_data, use_heading=True)
+    result = run_ekf_on_sim(rat_sim, use_heading=True)
 
     # Compute position RMSE (in meters)
     pos_rmse_m = compute_position_rmse(result["pos_truth"], result["pos_est"])
@@ -250,27 +254,13 @@ def test_tier3_rat_imu_ekf_position():
 
 
 @pytest.mark.slow
-def test_tier3_rat_imu_ekf_velocity():
+def test_tier3_rat_imu_ekf_velocity(rat_sim: dict):
     """Tier 3: Rat IMU - EKF velocity RMSE should meet the target (<=0.10m/s).
 
     Runtime (observed locally): ~5.6 s
     """
-    config = RatIMUSimConfig(
-        duration_s=30.0,
-        fs_imu=200.0,
-        fs_cam=30.0,
-        cam_dropout_prob=0.0,
-        gyro_noise_density=0.000175,  # MPU-9250: 0.01 °/s/√Hz
-        accel_noise_density=0.001961,  # MPU-9250: 0.2 mg/√Hz
-        gyro_bias_rw_density=7.6e-07,  # MPU-9250: realistic bias random walk
-        accel_bias_rw_density=2.4e-09,  # MPU-9250: realistic bias random walk
-        cam_sigma_m=0.005,
-        use_second_led=True,
-    )
-    sim_data = simulate_rat_imu(config=config, seed=42)
-
     result = run_ekf_on_sim(
-        sim_data,
+        rat_sim,
         use_heading=True,
         ekf_config_override={"enable_experimental_accel_translation": True},
     )
@@ -289,29 +279,17 @@ def test_tier3_rat_imu_ekf_velocity():
 
 
 @pytest.mark.slow
-def test_tier3_rat_imu_ekf_velocity_without_accelerometer():
+def test_tier3_rat_imu_ekf_velocity_without_accelerometer(rat_sim: dict):
     """The default setting meets the velocity target except just after wall bounces.
 
     The simulated rat reverses at a wall within one IMU sample. Only the accelerometer
     can follow that, so the frames after a bounce miss the target.
     """
-    config = RatIMUSimConfig(
-        duration_s=30.0,
-        fs_imu=200.0,
-        fs_cam=30.0,
-        cam_dropout_prob=0.0,
-        gyro_noise_density=0.000175,
-        accel_noise_density=0.001961,
-        gyro_bias_rw_density=7.6e-07,
-        accel_bias_rw_density=2.4e-09,
-        cam_sigma_m=0.005,
-        use_second_led=True,
-    )
-    result = run_ekf_on_sim(simulate_rat_imu(config=config, seed=42), use_heading=True)
+    result = run_ekf_on_sim(rat_sim, use_heading=True)
 
     truth, estimate = result["vel_truth"], result["vel_est"]
     step = np.linalg.norm(np.diff(truth, axis=0, prepend=truth[:1]), axis=1)
-    bounce = step * config.fs_cam > 5.0  # m/s^2
+    bounce = step * RAT_CONFIG.fs_cam > 5.0  # m/s^2
     after_bounce = np.convolve(bounce, np.ones(16), "full")[: bounce.size] > 0
     assert after_bounce.mean() < 0.25
 

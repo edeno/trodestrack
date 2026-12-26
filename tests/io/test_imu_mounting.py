@@ -320,6 +320,12 @@ def _calibration_error(config: SessionConfig) -> str | None:
     return None if error is None else str(error)
 
 
+def _suggested_rotation(text: str) -> list[list[float]]:
+    _, setting, value = text.partition("imu.sensor_to_body_rotation: ")
+    assert setting, text
+    return yaml.safe_load(value.splitlines()[0])
+
+
 def test_rotation_is_applied_to_both_sensors(tmp_path: Path) -> None:
     recording = _recording(duration_s=60.0)
     sensor_to_body = MOUNTINGS["on_its_side"]
@@ -566,9 +572,7 @@ def test_headstage_on_its_side_is_refused_until_the_suggested_rotation_is_set(
     error = _calibration_error(_write_session(tmp_path, recording, sensor_to_body))
 
     assert error is not None
-    _, setting, value = error.partition("imu.sensor_to_body_rotation: ")
-    assert setting, error
-    suggested = yaml.safe_load(value.splitlines()[0])
+    suggested = _suggested_rotation(error)
     assert _angle_between_deg(np.asarray(suggested), sensor_to_body) < 4.0
     corrected = _write_session(
         tmp_path,
@@ -595,11 +599,9 @@ def test_modes_with_one_gyro_axis_refuse_a_tilted_sensor(
     refusal = error(20.0)
     assert refusal is not None
     assert "2d_cam_6dof_imu_orientation" in refusal
-    _, setting, value = refusal.partition("imu.sensor_to_body_rotation: ")
-    assert setting
-    suggested = yaml.safe_load(value.splitlines()[0])
 
-    assert error(20.0, sensor_to_body_rotation=suggested) is None
+    corrected = error(20.0, sensor_to_body_rotation=_suggested_rotation(refusal))
+    assert corrected is None
     assert error(20.0, calibration_max_tilt_deg=30.0) is None
     assert error(20.0, mode="2d_cam_6dof_imu_orientation") is None
     assert error(10.0) is None
@@ -616,9 +618,7 @@ def test_report_gives_the_rotation_even_when_the_run_is_accepted(
     write_session_diagnostics(session, tmp_path / "run")
 
     report = (tmp_path / "run" / "imu_calibration_report.txt").read_text()
-    _, setting, value = report.partition("imu.sensor_to_body_rotation: ")
-    assert setting, report
-    suggested = np.asarray(yaml.safe_load(value.splitlines()[0]))
+    suggested = np.asarray(_suggested_rotation(report))
     assert _angle_between_deg(suggested, sideways) < 4.0
 
 

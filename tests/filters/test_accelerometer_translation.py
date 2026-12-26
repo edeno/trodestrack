@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import NamedTuple
 
 import numpy as np
@@ -13,16 +14,8 @@ from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 from trodestrack.runtime.offline import rts_smoother, sigma_point_smoother
 
 LED_DISTANCE = 0.04
-GRAVITY = 9.80665
+GRAVITY = 9.81  # The filters' default
 
-every_2d_filter = pytest.mark.parametrize(
-    ("config_class", "run_filter", "run_smoother"),
-    [
-        (EKFConfig, extended_kalman_filter, rts_smoother),
-        (UKFConfig, unscented_kalman_filter, sigma_point_smoother),
-    ],
-    ids=["ekf", "ukf"],
-)
 every_2d_mode = pytest.mark.parametrize("state_mode", ["2d_full", "2d_cam_3d_imu"])
 
 
@@ -85,25 +78,50 @@ def _nodding(walk: Walk) -> np.ndarray:
     return np.deg2rad(20.0) * np.sin(0.6 * walk.t_imu)
 
 
+def _track(
+    config_class,
+    run_filter,
+    run_smoother,
+    walk: Walk,
+    state_mode: str,
+    pitch: np.ndarray | float,
+    **settings,
+):
+    """Filter and smoother results for a head with this pitch (rad)."""
+    config = config_class(state_mode=state_mode, led_distance=LED_DISTANCE, **settings)
+    args = (walk.t_imu, _imu(walk, state_mode, pitch), walk.t_cam)
+    filtered = run_filter(config, *args, *walk.leds, walk.visible)
+    return filtered, run_smoother(filtered, config, *args, mask_cam=walk.visible)
+
+
+def _gap_errors(walk: Walk, filtered, smoothed) -> np.ndarray:
+    """Largest filtered and smoothed position error while the LEDs are hidden (m)."""
+    tracks = np.stack([filtered.filtered_means, smoothed.smoothed_means])
+    errors = np.linalg.norm(tracks[:, :, :2] - walk.position, axis=2)
+    return errors[:, ~walk.visible].max(axis=1)
+
+
+every_2d_filter = pytest.mark.parametrize(
+    "track",
+    [
+        partial(_track, EKFConfig, extended_kalman_filter, rts_smoother),
+        partial(_track, UKFConfig, unscented_kalman_filter, sigma_point_smoother),
+    ],
+    ids=["ekf", "ukf"],
+)
+
+
 @every_2d_mode
 @every_2d_filter
-def test_head_tilt_does_not_move_the_animal(
-    walk: Walk, config_class, run_filter, run_smoother, state_mode: str
-) -> None:
+def test_head_tilt_does_not_move_the_animal(walk: Walk, track, state_mode: str) -> None:
     """Gravity on a nodding head looks like an acceleration."""
-    # Zero-velocity detection reads the accelerometer too, so it is left out here
-    config = config_class(
-        state_mode=state_mode, led_distance=LED_DISTANCE, enable_zupt=False
-    )
     layout = get_layout(state_mode)
     pose = [*layout.pos_idx, *layout.vel_idx, layout.heading_idx]
 
     results = []
     for pitch in (0.0, _nodding(walk)):
-        U_imu = _imu(walk, state_mode, pitch)
-        args = (walk.t_imu, U_imu, walk.t_cam)
-        filtered = run_filter(config, *args, *walk.leds, walk.visible)
-        smoothed = run_smoother(filtered, config, *args, mask_cam=walk.visible)
+        # Zero-velocity detection reads the accelerometer too, so it is left out here
+        filtered, smoothed = track(walk, state_mode, pitch, enable_zupt=False)
         results.append(
             [
                 np.asarray(filtered.filtered_means)[:, pose],
@@ -120,58 +138,40 @@ def test_head_tilt_does_not_move_the_animal(
 @every_2d_mode
 @every_2d_filter
 def test_a_gap_is_bridged_better_without_the_accelerometer_of_a_nodding_head(
-    walk: Walk, config_class, run_filter, run_smoother, state_mode: str
+    walk: Walk, track, state_mode: str
 ) -> None:
-    U_imu = _imu(walk, state_mode, _nodding(walk))
-
-    def worst_errors(use_accel: bool) -> np.ndarray:
-        """Largest filtered and smoothed position error in the gap (m)."""
-        config = config_class(
-            state_mode=state_mode,
-            led_distance=LED_DISTANCE,
-            enable_experimental_accel_translation=use_accel,
+    without, with_accel = (
+        _gap_errors(
+            walk,
+            *track(
+                walk,
+                state_mode,
+                _nodding(walk),
+                enable_experimental_accel_translation=use_accel,
+            ),
         )
-        args = (walk.t_imu, U_imu, walk.t_cam)
-        filtered = run_filter(config, *args, *walk.leds, walk.visible)
-        smoothed = run_smoother(filtered, config, *args, mask_cam=walk.visible)
-        tracks = np.stack([filtered.filtered_means, smoothed.smoothed_means])
-        errors = np.linalg.norm(tracks[:, :, :2] - walk.position, axis=2)
-        return errors[:, ~walk.visible].max(axis=1)
+        for use_accel in (False, True)
+    )
 
-    assert np.all(worst_errors(False) < 0.5 * worst_errors(True))
+    assert np.all(without < 0.5 * with_accel)
 
 
 @every_2d_mode
 @every_2d_filter
 def test_a_level_accelerometer_can_bridge_a_gap_on_request(
-    walk: Walk, config_class, run_filter, run_smoother, state_mode: str
+    walk: Walk, track, state_mode: str
 ) -> None:
-    U_imu = _imu(walk, state_mode, 0.0)
-    last_hidden = np.flatnonzero(~walk.visible)[-1]
-
-    def error(use_accel: bool) -> tuple[float, float]:
-        config = config_class(
-            state_mode=state_mode,
-            led_distance=LED_DISTANCE,
-            damping_coeff=0.0,
-            imu_gravity_body=(0.0, 0.0, GRAVITY),
-            enable_experimental_accel_translation=use_accel,
-        )
-        args = (walk.t_imu, U_imu, walk.t_cam)
-        filtered = run_filter(config, *args, *walk.leds, walk.visible)
-        smoothed = run_smoother(filtered, config, *args, mask_cam=walk.visible)
-        middle = last_hidden - 30
-        return (
-            np.linalg.norm(
-                np.asarray(filtered.filtered_means)[last_hidden, :2]
-                - walk.position[last_hidden]
-            ),
-            np.linalg.norm(
-                np.asarray(smoothed.smoothed_means)[middle, :2] - walk.position[middle]
+    without, with_accel = (
+        _gap_errors(
+            walk,
+            *track(
+                walk,
+                state_mode,
+                0.0,
+                enable_experimental_accel_translation=use_accel,
             ),
         )
+        for use_accel in (False, True)
+    )
 
-    without, with_accel = error(False), error(True)
-
-    assert with_accel[0] < 0.5 * without[0]
-    assert with_accel[1] < 0.5 * without[1]
+    assert np.all(with_accel < 0.5 * without)

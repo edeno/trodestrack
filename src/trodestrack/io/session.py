@@ -856,7 +856,7 @@ def _validate_calibration_for_fusion(
             "camera.time_offset_s align IMU and camera clocks, or fall "
             "back to filter.state_mode: vision_only."
         )
-    if not _uses_accel_translation(config):
+    if not config.filter.enable_experimental_accel_translation:
         return
 
     horizontal_gravity = float(np.linalg.norm(report.accel_gravity_body[:2]))
@@ -921,23 +921,20 @@ def _validate_mounting_for_fusion(
             f"  imu.gyro_scale_dps_per_lsb: {suggested:.3g}"
         )
 
-    knows_tilt = get_layout(config.filter.state_mode).has_quaternion_orientation
-    max_tilt = imu.calibration_max_tilt_deg
-    if max_tilt is None:
-        max_tilt = 60.0 if knows_tilt else 15.0
-    if mounting.tilt_deg > max_tilt:
-        reason = (
-            ""
-            if knows_tilt
-            else f" {config.filter.state_mode} uses one gyro axis, which then misses "
-            "part of each turn. Use state_mode: 2d_cam_6dof_imu_orientation, or "
-            "correct the mounting."
+    assert imu.calibration_max_tilt_deg is not None  # filled in by SessionConfig
+    if mounting.tilt_deg > imu.calibration_max_tilt_deg:
+        message = (
+            f"the IMU is mounted {mounting.tilt_deg:.0f} degrees away from upright "
+            f"(limit {imu.calibration_max_tilt_deg:g})."
         )
-        raise ValueError(
-            f"the IMU is mounted {mounting.tilt_deg:.0f} degrees away from "
-            f"upright.{reason}\n{_rotation_advice(mounting, config)}"
-        )
-    if not _uses_accel_translation(config):
+        if not get_layout(config.filter.state_mode).has_quaternion_orientation:
+            message += (
+                f" {config.filter.state_mode} uses one gyro axis, which then misses "
+                "part of each turn. Use state_mode: 2d_cam_6dof_imu_orientation, or "
+                "correct the mounting."
+            )
+        raise ValueError(f"{message}\n{_rotation_advice(mounting, config)}")
+    if not config.filter.enable_experimental_accel_translation:
         return
 
     min_correlation = imu.calibration_min_accel_axis_correlation_for_translation
@@ -981,11 +978,7 @@ def _rotation_advice(mounting: ImuMountingEstimate, config: SessionConfig) -> st
 
 
 def _uses_imu(state_mode: str) -> bool:
-    return state_mode in {
-        "2d_full",
-        "2d_cam_3d_imu",
-        "2d_cam_6dof_imu_orientation",
-    }
+    return get_layout(state_mode).has_biases
 
 
 def _uses_gyro(config: SessionConfig) -> bool:
@@ -1001,13 +994,6 @@ def uses_imu_fusion(config: SessionConfig) -> bool:
     """Return whether a session config asks the filter to consume IMU data."""
 
     return _uses_imu(config.filter.state_mode)
-
-
-def _uses_accel_translation(config: SessionConfig) -> bool:
-    return (
-        _uses_imu(config.filter.state_mode)
-        and config.filter.enable_experimental_accel_translation is True
-    )
 
 
 def _axis_names() -> tuple[str, ...]:

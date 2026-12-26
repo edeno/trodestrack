@@ -78,10 +78,10 @@ def foraging(request) -> Foraging:
     )
 
 
-def _run(
-    state_mode: str, session: Foraging, visible: np.ndarray, **settings
-) -> tuple[np.ndarray, np.ndarray]:
-    """Filtered means and covariances with default noise."""
+def _inputs(
+    state_mode: str, session: Foraging, **settings
+) -> tuple[EKFConfig, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Config with default noise, and IMU times, IMU samples and camera times."""
     turn = session.turn_rate[:, None]
     U_imu = {
         "vision_only": np.zeros((turn.size, 3)),
@@ -90,14 +90,16 @@ def _run(
             [np.zeros((turn.size, 2)), turn, session.accel_body]
         ),
     }[state_mode]
-    result = extended_kalman_filter(
-        EKFConfig(state_mode=state_mode, led_distance=LED_DISTANCE, **settings),
-        session.t_imu,
-        U_imu,
-        session.t_cam,
-        *session.leds,
-        visible,
-    )
+    config = EKFConfig(state_mode=state_mode, led_distance=LED_DISTANCE, **settings)
+    return config, (session.t_imu, U_imu, session.t_cam)
+
+
+def _run(
+    state_mode: str, session: Foraging, visible: np.ndarray, **settings
+) -> tuple[np.ndarray, np.ndarray]:
+    """Filtered means and covariances with default noise."""
+    config, times_and_imu = _inputs(state_mode, session, **settings)
+    result = extended_kalman_filter(config, *times_and_imu, *session.leds, visible)
     return np.asarray(result.filtered_means), np.asarray(result.filtered_covariances)
 
 
@@ -124,10 +126,7 @@ def test_defaults_keep_up_with_the_animal(
 
     assert np.max(np.linalg.norm(position_error, axis=1)) < 0.03
     assert np.mean(velocity_error**2 / velocity_var) < 2.0
-    assert (
-        compute_velocity_rmse(foraging.truth[settled, 2:4], means[settled][:, vel_idx])
-        < 0.12
-    )
+    assert np.sqrt(np.mean(np.sum(velocity_error**2, axis=1))) < 0.12
 
 
 def test_velocity_is_better_without_the_accelerometer_of_a_nodding_head(
@@ -137,35 +136,28 @@ def test_velocity_is_better_without_the_accelerometer_of_a_nodding_head(
     accel = foraging.accel_body.copy()
     accel[:, 0] -= 9.81 * np.sin(pitch)
     accel[:, 2] = 9.81 * np.cos(pitch)
-    U_imu = np.column_stack([foraging.turn_rate, accel])
+    nodding = foraging._replace(accel_body=accel)
+    state_mode = "2d_cam_3d_imu"
     visible = np.ones(foraging.t_cam.size, dtype=bool)
-    vel_idx = list(get_layout("2d_cam_3d_imu").vel_idx[:2])
 
-    def errors(**settings: bool) -> tuple[float, float]:
-        """RMSE (m/s) of the filtered and smoothed velocity."""
-        config = EKFConfig(
-            state_mode="2d_cam_3d_imu", led_distance=LED_DISTANCE, **settings
-        )
-        args = (foraging.t_imu, U_imu, foraging.t_cam)
-        filtered = extended_kalman_filter(config, *args, *foraging.leds, visible)
-        smoothed = rts_smoother(filtered, config, *args, mask_cam=visible)
+    def error(means: np.ndarray) -> float:
+        """RMSE of the velocity (m/s)."""
         settled = foraging.t_cam > 1.0
-        truth = foraging.truth[settled, 2:4]
-        return (
-            compute_velocity_rmse(
-                truth, np.asarray(filtered.filtered_means)[settled][:, vel_idx]
-            ),
-            compute_velocity_rmse(
-                truth, np.asarray(smoothed.smoothed_means)[settled][:, vel_idx]
-            ),
+        vel_idx = list(get_layout(state_mode).vel_idx[:2])
+        return compute_velocity_rmse(
+            foraging.truth[settled, 2:4], np.asarray(means)[settled][:, vel_idx]
         )
 
-    default = errors()
-    with_accel = errors(enable_experimental_accel_translation=True)
+    config, times_and_imu = _inputs(state_mode, nodding)
+    filtered = extended_kalman_filter(config, *times_and_imu, *nodding.leds, visible)
+    smoothed = rts_smoother(filtered, config, *times_and_imu, mask_cam=visible)
+    with_accel, _ = _run(
+        state_mode, nodding, visible, enable_experimental_accel_translation=True
+    )
 
-    assert default[0] < 0.12
-    assert default[1] < 0.05
-    assert default[0] < 0.7 * with_accel[0]
+    assert error(filtered.filtered_means) < 0.12
+    assert error(smoothed.smoothed_means) < 0.05
+    assert error(filtered.filtered_means) < 0.7 * error(with_accel)
 
 
 def test_vision_only_heading_is_honest_without_leds(foraging: Foraging) -> None:
