@@ -316,11 +316,6 @@ def _rts_smoother_impl(
 
         smoothed_mean = filtered_mean + G @ resid
         smoothed_mean = normalize_state_orientation(smoothed_mean, layout)
-        if layout.has_heading_2d:
-            h_idx = get_heading_index(layout)
-            smoothed_mean = smoothed_mean.at[h_idx].set(
-                wrap_angle(smoothed_mean[h_idx])
-            )
         smoothed_cov = filtered_cov + G @ (smoothed_cov_next - P_pred) @ G.T
         smoothed_cov = symmetrize(smoothed_cov)
 
@@ -705,7 +700,7 @@ def _sigma_point_smoother_impl(
 
         # Smooth mean and covariance
         smoothed_mean = filtered_mean + G @ resid
-        smoothed_mean = smoothed_mean.at[h_idx].set(wrap_angle(smoothed_mean[h_idx]))
+        smoothed_mean = normalize_state_orientation(smoothed_mean, layout)
         smoothed_cov = filtered_cov + G @ (smoothed_cov_next - P_pred) @ G.T
         smoothed_cov = symmetrize(smoothed_cov)
 

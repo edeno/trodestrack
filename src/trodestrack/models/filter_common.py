@@ -1347,8 +1347,11 @@ def normalize_state_orientation(
     state: jnp.ndarray,
     layout: StateLayout,
 ) -> jnp.ndarray:
-    """Normalize quaternion state components when the layout has them."""
+    """Wrap a scalar heading to ±π, or normalize a quaternion."""
 
+    if layout.has_heading_2d:
+        h_idx = get_heading_index(layout)
+        return state.at[h_idx].set(wrap_angle(state[h_idx]))
     if not layout.has_quaternion_orientation:
         return state
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
@@ -1498,12 +1501,6 @@ def dynamics_function(
     # Check if layout has 3D velocity (vz)
     has_3d_velocity = len(layout.vel_idx) >= 3
 
-    # Bias indices (may be empty for vision-only)
-    b_gz = state[layout.bias_gyro_idx[0]] if len(layout.bias_gyro_idx) >= 1 else 0.0
-    b_ax = state[layout.bias_accel_idx[0]] if len(layout.bias_accel_idx) >= 1 else 0.0
-    b_ay = state[layout.bias_accel_idx[1]] if len(layout.bias_accel_idx) >= 2 else 0.0
-    b_az = state[layout.bias_accel_idx[2]] if len(layout.bias_accel_idx) >= 3 else 0.0
-
     # Current values
     px, py = state[px_i], state[py_i]
     vx, vy = state[vx_i], state[vy_i]
@@ -1528,28 +1525,12 @@ def dynamics_function(
     biases = state[
         jnp.array((*layout.bias_gyro_idx, *layout.bias_accel_idx), dtype=jnp.int32)
     ]
-    imu = jnp.where(has_imu, imu, biases[: imu.shape[0]])
+    imu = jnp.where(has_imu, imu - biases[: imu.shape[0]], 0.0)
     gravity_world_vec = jnp.where(has_imu, gravity_world_vec, 0.0)
 
     if layout.has_quaternion_orientation:
         quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
-        gyro_bias = jnp.array(
-            [
-                state[layout.bias_gyro_idx[0]],
-                state[layout.bias_gyro_idx[1]],
-                state[layout.bias_gyro_idx[2]],
-            ]
-        )
-        accel_bias = jnp.array(
-            [
-                state[layout.bias_accel_idx[0]],
-                state[layout.bias_accel_idx[1]],
-                state[layout.bias_accel_idx[2]],
-            ]
-        )
-
-        omega_body = imu[:3] - gyro_bias
-        quat_next = integrate_body_gyro(state[quat_idx], omega_body, dt)
+        quat_next = integrate_body_gyro(state[quat_idx], imu[:3], dt)
 
         pos_idx = jnp.array(layout.pos_idx, dtype=jnp.int32)
         vel_idx = jnp.array(layout.vel_idx, dtype=jnp.int32)
@@ -1561,7 +1542,7 @@ def dynamics_function(
                 quat_next,
                 gravity_world_vec.astype(state.dtype),
             )
-            accel_body_kinematic = imu[3:6] - accel_bias - expected_gravity_body
+            accel_body_kinematic = imu[3:6] - expected_gravity_body
             accel_world = rotate_vector_body_to_world(quat_next, accel_body_kinematic)
             accel = accel_world[: layout.spatial_dim]
             vel_next = vel + accel * dt - damping * vel * dt
@@ -1584,9 +1565,7 @@ def dynamics_function(
     # Update heading
     h_idx = get_heading_index(layout)
     theta = state[h_idx]
-    omega_z = imu[0]
-    omega_z_unbiased = omega_z - b_gz
-    theta_next = theta + omega_z_unbiased * dt
+    theta_next = theta + imu[0] * dt
 
     if imu_is_3d and has_3d_velocity:
         # 3D IMU mode: [ω_z, fx, fy, fz]
@@ -1602,12 +1581,8 @@ def dynamics_function(
         vz_i = layout.vel_idx[2]
         vz = state[vz_i]
 
-        # Extract 3D accelerations from IMU
-        fx, fy, fz = imu[1], imu[2], imu[3]
-
         # Remove biases, rotate to world frame, then subtract calibrated world gravity.
-        accel_body = jnp.array([fx - b_ax, fy - b_ay, fz - b_az])
-        accel_world = rotate_body_accel_to_world(accel_body, theta)
+        accel_world = rotate_body_accel_to_world(imu[1:4], theta)
         accel_kinematic = accel_world - gravity_world_vec
 
         # Update 3D velocity with damping
@@ -1637,8 +1612,7 @@ def dynamics_function(
 
     else:
         # 2D IMU mode: [ω_z, fx, fy] (backward compatible)
-        fx, fy = imu[1], imu[2]
-        accel_body = jnp.array([fx - b_ax, fy - b_ay, 0.0])
+        accel_body = jnp.array([imu[1], imu[2], 0.0])
 
         # 2D rotation (yaw only)
         accel_world_3d = rotate_body_accel_to_world(accel_body, theta)

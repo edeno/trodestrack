@@ -538,13 +538,8 @@ def predict_step(
         F_x = F(m)
 
     # Wrap scalar heading or normalize quaternion orientation.
-    if layout.has_heading_2d:
-        h_idx = get_heading_index(layout)
-        m_pred = m_pred.at[h_idx].set(wrap_angle(m_pred[h_idx]))
-        q_heading = m_pred[h_idx]
-    else:
-        m_pred = normalize_state_orientation(m_pred, layout)
-        q_heading = state_yaw(m_pred, layout)
+    m_pred = normalize_state_orientation(m_pred, layout)
+    q_heading = state_yaw(m_pred, layout)
 
     # Assemble process noise using shared helper
     # Use predicted heading θ⁺ for tighter alignment between dynamics and Q
@@ -569,17 +564,12 @@ def predict_step(
     predicted_state = EKFState(mean=m_pred, cov=P_pred)
 
     if layout.has_quaternion_orientation:
-        use_gravity = jnp.logical_and(has_imu, is_measurement)
-        with_gravity = _apply_gravity_orientation_update(
+        predicted_state = _apply_gravity_orientation_update(
             predicted_state,
             u_imu,
             config,
+            active=jnp.logical_and(has_imu, is_measurement),
             layout=layout,
-        )
-        predicted_state = jax.tree.map(
-            lambda new, old: jnp.where(use_gravity, new, old),
-            with_gravity,
-            predicted_state,
         )
 
     return predicted_state
@@ -612,6 +602,7 @@ def _apply_gravity_orientation_update(
     u_imu: jnp.ndarray,
     config: EKFConfig,
     *,
+    active: bool | jnp.ndarray,
     layout: StateLayout,
 ) -> EKFState:
     """Apply gated accelerometer gravity-direction update for quaternion layouts."""
@@ -648,6 +639,7 @@ def _apply_gravity_orientation_update(
     gyro_norm = jnp.linalg.norm(gyro_unbiased)
     use_update = (
         jnp.asarray(config.use_gravity_orientation_update)
+        & active
         & jnp.isfinite(accel_unbiased).all()
         & jnp.isfinite(gyro_unbiased).all()
         & (accel_norm > 1e-6)
@@ -789,11 +781,7 @@ def update_step(
                 only_led2,
             )
             # Wrap scalar heading or normalize quaternion after update.
-            if layout.has_heading_2d:
-                h_idx = get_heading_index(layout)
-                mean = updated.mean.at[h_idx].set(wrap_angle(updated.mean[h_idx]))
-            else:
-                mean = normalize_state_orientation(updated.mean, layout)
+            mean = normalize_state_orientation(updated.mean, layout)
             return EKFState(mean=mean, cov=updated.cov), (nis, log_lik)
 
         updated, (nis_all, log_lik_all) = lax.scan(
@@ -887,11 +875,7 @@ def update_heading(
             m_upd = m + (K @ jnp.array([[innov]])).ravel()
 
             # Wrap scalar heading or normalize quaternion after update
-            if layout.has_heading_2d:
-                h_idx = get_heading_index(layout)
-                m_upd = m_upd.at[h_idx].set(wrap_angle(m_upd[h_idx]))
-            else:
-                m_upd = normalize_state_orientation(m_upd, layout)
+            m_upd = normalize_state_orientation(m_upd, layout)
 
             # Covariance update using Joseph form
             P_upd = joseph_update(P, K, H, R_mat)
