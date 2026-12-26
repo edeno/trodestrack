@@ -38,9 +38,11 @@ from trodestrack.models.filter_common import (
     FilterState,
     FrameRejection,
     ImuSteps,
+    RejectionRuns,
     camera_stationary_zupt_gate_2d,
     chi2_threshold,
     compute_imu_steps,
+    doubt_rejected_state,
     dynamics_function,
     estimate_led_spacing,
     imu_stationary_zupt_gate,
@@ -266,6 +268,10 @@ class UKFResult(NamedTuple):
         Auto-detected LED spacing (m), or None if explicitly provided.
     usable_vision_mask : jnp.ndarray | None
         Boolean mask of camera frames with at least one finite LED observation.
+    camera_rejected : jnp.ndarray | None
+        Frames ``(N_cam,)`` whose LEDs the outlier check rejected.
+    heading_rejected : jnp.ndarray | None
+        Frames ``(N_cam,)`` whose heading alone the outlier check rejected.
     """
 
     filtered_means: jnp.ndarray  # (N_cam, n)
@@ -275,6 +281,8 @@ class UKFResult(NamedTuple):
     marginal_loglik: float
     estimated_led_distance: float | None
     usable_vision_mask: jnp.ndarray | None = None
+    camera_rejected: jnp.ndarray | None = None
+    heading_rejected: jnp.ndarray | None = None
 
 
 # =============================================================================
@@ -636,8 +644,14 @@ def update_step(
             config,
             layout=heading_model.layout,
         )
-        heading_rejected = use_heading & is_outlier(
-            heading_model.squared_distance(updated, frame_idx), 1
+        # Wrapped sigma points cannot express a yaw variance above π² / (n + λ).
+        # Close to that the heading is unknown, and any measured one is plausible.
+        h_idx = get_heading_index(heading_model.layout)
+        knows_heading = (n + lamb) * P_in[h_idx, h_idx] < 0.9 * jnp.pi**2
+        heading_rejected = (
+            use_heading
+            & knows_heading
+            & is_outlier(heading_model.squared_distance(updated, frame_idx), 1)
         )
         updated, heading_log_lik = keep_unless(
             heading_rejected,
@@ -805,7 +819,7 @@ def _unscented_kalman_filter_impl(
     config_for_filter: UKFConfig,
     layout: StateLayout,
     max_events_per_frame: int,
-) -> tuple[Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
     """Core UKF implementation staged under ``jax.jit``."""
     n_cam = int(t_cam_jax.shape[0])
 
@@ -845,6 +859,7 @@ def _unscented_kalman_filter_impl(
             has_seen_vision_prev,
             stationary_context_prev,
             stationary_context_age_prev,
+            rejection_runs_prev,
         ) = carry
 
         # Check if this frame has usable vision for blackout-aware Q scaling.
@@ -885,7 +900,7 @@ def _unscented_kalman_filter_impl(
         state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
 
         # Camera update: LED center, then heading
-        state_after_camera, log_lik_camera, _ = update_step(
+        state_after_camera, log_lik_camera, rejection = update_step(
             state_pred,
             camera_model,
             t_idx,
@@ -893,6 +908,8 @@ def _unscented_kalman_filter_impl(
             config_for_filter,
             heading_model=heading_model,
         )
+
+        rejection_runs = rejection_runs_prev.after(rejection, frame_has_led)
 
         has_seen_vision_next = has_seen_vision_prev | frame_has_led
         zupt_imu_indices = imu_steps.sample_index[t_idx]
@@ -926,7 +943,10 @@ def _unscented_kalman_filter_impl(
         state_after_zupt, log_lik_zupt = update_zupt(
             state_after_camera,
             config_for_filter,
-            active=has_seen_vision_next & imu_stationary & stationary_context_next,
+            active=has_seen_vision_next
+            & imu_stationary
+            & stationary_context_next
+            & (rejection_runs.camera == 0),
             layout=layout,
         )
 
@@ -946,15 +966,28 @@ def _unscented_kalman_filter_impl(
             "predicted_mean": state_pred.mean,
             "predicted_cov": state_pred.cov,
             "usable_vision": frame_has_led,
+            "camera_rejected": rejection.camera,
+            "heading_rejected": rejection.heading,
         }
+
+        # The stored estimate is the filtered one; only the prediction of the next
+        # frame starts from the widened state.
+        state_next = doubt_rejected_state(
+            state_filt,
+            layout,
+            rejection=rejection,
+            runs=rejection_runs,
+            dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
+        )
 
         # Update carry with accumulated log-likelihood
         carry = (
-            state_filt,
+            state_next,
             log_lik_accum + log_lik_k,
             has_seen_vision_next,
             stationary_context_next,
             stationary_context_age_next,
+            rejection_runs,
         )
 
         return carry, outputs
@@ -969,8 +1002,9 @@ def _unscented_kalman_filter_impl(
             config_for_filter.zupt_visual_context_hold_frames + 1,
             dtype=jnp.int32,
         ),
+        RejectionRuns.none(),
     )
-    (_, log_lik_total, _, _, _), outputs = lax.scan(
+    (_, log_lik_total, *_), outputs = lax.scan(
         filter_step, carry_init, jnp.arange(n_cam)
     )
 
@@ -981,6 +1015,8 @@ def _unscented_kalman_filter_impl(
         outputs["predicted_cov"],
         log_lik_total,
         outputs["usable_vision"],
+        outputs["camera_rejected"],
+        outputs["heading_rejected"],
     )
 
 
@@ -1179,6 +1215,8 @@ def unscented_kalman_filter(
         predicted_covs,
         log_lik_total,
         usable_vision_mask,
+        camera_rejected,
+        heading_rejected,
     ) = _unscented_kalman_filter_jit(
         initial_state,
         jnp.asarray(initial_zupt_context, dtype=bool),
@@ -1205,4 +1243,6 @@ def unscented_kalman_filter(
         marginal_loglik=float(log_lik_total),
         estimated_led_distance=estimated_led_distance,
         usable_vision_mask=usable_vision_mask,
+        camera_rejected=camera_rejected,
+        heading_rejected=heading_rejected,
     )

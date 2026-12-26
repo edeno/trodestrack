@@ -434,24 +434,28 @@ cfg = EKFConfig(
 - Transient LED swaps or residual outliers after pre-filter LED identity correction
 - Sparse LED reflections off walls
 
-**Caveat — dense reflection artifacts:** Mahalanobis gating is an
-all-or-nothing reject (the rejected update returns the prior
-unchanged), so under heavy reflection-driven outliers it can do more
-harm than good. In a 30 s scenario with persistent swaps + frequent
-wall reflections (~516 reflection frames) and pre-filter identity
-correction applied, position RMSE was 0.194 m with gating off and
-0.375 m with gating on; non-reflection-frame mean error rose from
-0.017 m to 0.166 m because the gate also rejected legitimate updates
-near reflection bursts. For dense reflection artifacts, prefer
-upstream cleaning (DLC re-tracking or a dedicated reflection mask)
-over gating, or raise ``measurement_noise_pos`` instead of
-hard-rejecting.
-
 **What is judged:** The LED center is judged first. If it is rejected, nothing from
 that frame is used. Otherwise the heading is judged on its own, so swapped labels
 cost a frame its heading but not its position.
 A heading is never rejected for being off by what `measurement_noise_pos` and the
 LED spacing already allow, however small `measurement_noise_heading` is.
+
+**What happens after a rejection:** The camera or the estimate may be the one that is
+wrong. The estimate stops where it is, zero-velocity updates pause, and its
+uncertainty grows until a camera that keeps disagreeing is believed. A reflection
+`d` meters away is ignored for roughly `d` seconds, so a 0.5 m jump that lasts 0.3 s
+is ignored, but one that lasts a second is followed. A reversed heading is followed
+within about 1.5 seconds. `camera_rejected` and `heading_rejected` on the filter result
+show the affected frames.
+
+**Limits:**
+
+- Long or frequent reflections still get through. The smoother then spreads an accepted
+  one over the frames before it. Clean them up first (re-track, or mask the frames).
+- The check costs some accuracy in fast movements that the filter does not expect. If
+  `camera_rejected` marks good frames, raise `process_noise_vel`.
+- With `use_heading_measurement=False`, the EKF cannot recover while its heading is
+  nearly reversed, and it keeps rejecting the camera. Keep the heading measurement on.
 
 **Configuration:**
 

@@ -54,11 +54,13 @@ from trodestrack.models.filter_common import (
     FilterState,
     FrameRejection,
     ImuSteps,
+    RejectionRuns,
     build_quaternion_transition_jacobian,
     camera_stationary_zupt_gate_2d,
     camera_stationary_zupt_gate_3d,
     chi2_threshold,
     compute_imu_steps,
+    doubt_rejected_state,
     dynamics_function,
     estimate_led_spacing,
     gaussian_log_likelihood_masked,
@@ -166,6 +168,10 @@ class EKFResult(NamedTuple):
         Auto-detected LED spacing (m), or None if explicitly provided.
     usable_vision_mask : jnp.ndarray | None
         Boolean mask of camera frames with at least one finite LED observation.
+    camera_rejected : jnp.ndarray | None
+        Frames ``(N_cam,)`` whose LEDs the outlier check rejected.
+    heading_rejected : jnp.ndarray | None
+        Frames ``(N_cam,)`` whose heading alone the outlier check rejected.
     """
 
     filtered_means: jnp.ndarray  # (N_cam, n)
@@ -175,6 +181,8 @@ class EKFResult(NamedTuple):
     marginal_loglik: float
     estimated_led_distance: float | None
     usable_vision_mask: jnp.ndarray | None = None
+    camera_rejected: jnp.ndarray | None = None
+    heading_rejected: jnp.ndarray | None = None
 
 
 class EKF3DResult(NamedTuple):
@@ -208,6 +216,8 @@ class EKFComputationResult(NamedTuple):
     predicted_covariances: jnp.ndarray
     marginal_loglik: jnp.ndarray
     usable_vision_mask: jnp.ndarray
+    camera_rejected: jnp.ndarray
+    heading_rejected: jnp.ndarray
 
 
 EXTENDED_KALMAN_FILTER_STATIC_ARGNAMES = (
@@ -279,6 +289,7 @@ def _extended_kalman_filter_impl(
             has_seen_vision_prev,
             stationary_context_prev,
             stationary_context_age_prev,
+            rejection_runs_prev,
         ) = carry
         both_leds, only_led1, only_led2, _ = camera_model.subspace(t_idx)
         frame_has_led = mask_cam_jax[t_idx] & (both_leds | only_led1 | only_led2)
@@ -309,7 +320,7 @@ def _extended_kalman_filter_impl(
 
         state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
 
-        state_after_camera, log_lik_camera, _ = update_step(
+        state_after_camera, log_lik_camera, rejection = update_step(
             state_pred,
             camera_model,
             t_idx,
@@ -318,6 +329,8 @@ def _extended_kalman_filter_impl(
             layout=layout,
             heading_model=heading_model,
         )
+
+        rejection_runs = rejection_runs_prev.after(rejection, frame_has_led)
 
         has_seen_vision_next = has_seen_vision_prev | frame_has_led
         zupt_imu_indices = imu_steps.sample_index[t_idx]
@@ -349,7 +362,10 @@ def _extended_kalman_filter_impl(
         state_after_zupt, log_lik_zupt = update_zupt(
             state_after_camera,
             config_for_filter,
-            active=has_seen_vision_next & imu_stationary & stationary_context_next,
+            active=has_seen_vision_next
+            & imu_stationary
+            & stationary_context_next
+            & (rejection_runs.camera == 0),
             layout=layout,
         )
 
@@ -368,14 +384,27 @@ def _extended_kalman_filter_impl(
             "predicted_mean": state_pred.mean,
             "predicted_cov": state_pred.cov,
             "usable_vision": frame_has_led,
+            "camera_rejected": rejection.camera,
+            "heading_rejected": rejection.heading,
         }
 
-        carry_next = (
+        # The stored estimate is the filtered one; only the prediction of the next
+        # frame starts from the widened state.
+        state_next = doubt_rejected_state(
             state_filt,
+            layout,
+            rejection=rejection,
+            runs=rejection_runs,
+            dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
+        )
+
+        carry_next = (
+            state_next,
             log_lik_accum + log_lik_k,
             has_seen_vision_next,
             stationary_context_next,
             stationary_context_age_next,
+            rejection_runs,
         )
         return carry_next, outputs
 
@@ -387,9 +416,10 @@ def _extended_kalman_filter_impl(
         jnp.asarray(
             config_for_filter.zupt_visual_context_hold_frames + 1, dtype=jnp.int32
         ),
+        RejectionRuns.none(),
     )
 
-    (_, log_lik_total, _, _, _), outputs = lax.scan(
+    (_, log_lik_total, *_), outputs = lax.scan(
         filter_step, carry_init, jnp.arange(n_cam)
     )
 
@@ -400,6 +430,8 @@ def _extended_kalman_filter_impl(
         predicted_covariances=outputs["predicted_cov"],
         marginal_loglik=log_lik_total,
         usable_vision_mask=outputs["usable_vision"],
+        camera_rejected=outputs["camera_rejected"],
+        heading_rejected=outputs["heading_rejected"],
     )
 
 
@@ -1079,6 +1111,8 @@ def extended_kalman_filter(
         marginal_loglik=float(computation.marginal_loglik),
         estimated_led_distance=estimated_led_distance,
         usable_vision_mask=computation.usable_vision_mask,
+        camera_rejected=computation.camera_rejected,
+        heading_rejected=computation.heading_rejected,
     )
 
 

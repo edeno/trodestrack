@@ -1873,6 +1873,109 @@ class FrameRejection(NamedTuple):
     heading: jnp.ndarray
 
 
+class RejectionRuns(NamedTuple):
+    """How many camera frames in a row the Mahalanobis gate has disagreed with.
+
+    Frames without LEDs neither extend nor end a run.
+
+    Attributes
+    ----------
+    camera : jnp.ndarray
+        Frames whose LED positions were rejected.
+    any : jnp.ndarray
+        Frames from which something was rejected, positions or heading.
+    """
+
+    camera: jnp.ndarray
+    any: jnp.ndarray
+
+    @classmethod
+    def none(cls) -> RejectionRuns:
+        """Return the runs before the first frame."""
+        return cls(jnp.zeros((), dtype=jnp.int32), jnp.zeros((), dtype=jnp.int32))
+
+    def after(self, rejection: FrameRejection, has_led: Array) -> RejectionRuns:
+        """Return the runs after a frame."""
+
+        def extend(run: Array, is_rejected: Array) -> Array:
+            return jnp.where(has_led, jnp.where(is_rejected, run + 1, 0), run)
+
+        return RejectionRuns(
+            camera=extend(self.camera, rejection.camera),
+            any=extend(self.any, rejection.camera | rejection.heading),
+        )
+
+
+# How far the state may be off once the gate rejects. The speed is what a
+# rat may have moved at since the estimate was last right. The yaw diffusion
+# (rad²/s) is what the LED heading of real sessions shows over about a second.
+REJECTION_SPEED_MPS = 0.3
+REJECTION_YAW_DIFFUSION = 0.7
+
+
+def doubt_rejected_state(
+    state: FilterState,
+    layout: StateLayout,
+    *,
+    rejection: FrameRejection,
+    runs: RejectionRuns,
+    dt: Array,
+) -> FilterState:
+    """Widen a state that the camera disagreed with.
+
+    A rejected frame means that either the camera or the estimate is wrong. The
+    widened state lets the camera back in if it keeps disagreeing.
+
+    When positions start being rejected, the velocity is replaced by an unknown
+    one. The estimate then stays in place instead of running away, and its
+    position uncertainty grows with time. The yaw is only doubted from the second
+    rejected frame in a row, because the gate rejects a few good headings by
+    design and a doubted yaw takes the next noisy heading at face value.
+
+    Parameters
+    ----------
+    state : FilterState
+        Filtered state, mean ``(n,)`` and covariance ``(n, n)``.
+    layout : StateLayout
+        State index mapping. The state must have a yaw.
+    rejection : FrameRejection
+        What the gate rejected in this frame.
+    runs : RejectionRuns
+        Runs of rejected frames, this one included.
+    dt : Array
+        Time until the next frame (s), over which the yaw may wander.
+
+    Returns
+    -------
+    FilterState
+        State from which to predict the next frame, unchanged if nothing was
+        rejected.
+    """
+    forgets_velocity = rejection.camera & (runs.camera == 1)
+    doubts_yaw = (rejection.camera | rejection.heading) & (runs.any >= 2)
+
+    velocity_idx = jnp.array(layout.vel_idx[:2])
+    is_forgotten = (
+        jnp.zeros(layout.n, dtype=bool).at[velocity_idx].set(forgets_velocity)
+    )
+    keep = jnp.where(is_forgotten, 0.0, 1.0)
+    velocity_noise = jnp.diag(jnp.where(is_forgotten, REJECTION_SPEED_MPS**2, 0.0))
+
+    yaw_direction = jnp.zeros(layout.n)
+    if layout.has_heading_2d:
+        yaw_direction = yaw_direction.at[get_heading_index(layout)].set(1.0)
+    else:
+        quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+        w, x, y, z = state.mean[quat_idx]
+        yaw_direction = yaw_direction.at[quat_idx].set(0.5 * jnp.array([-z, -y, x, w]))
+    yaw_var = jnp.where(doubts_yaw, REJECTION_YAW_DIFFUSION * dt, 0.0)
+    yaw_noise = yaw_var * jnp.outer(yaw_direction, yaw_direction)
+
+    mean = keep * state.mean
+    cov = state.cov * jnp.outer(keep, keep) + velocity_noise + yaw_noise
+    return FilterState(mean.astype(state.mean.dtype), cov.astype(state.cov.dtype))
+
+
 def led_center_transform(R_diag: Array) -> tuple[Array, Array]:
     """Replace LED1's slot in the camera measurement with the LED center.
 
