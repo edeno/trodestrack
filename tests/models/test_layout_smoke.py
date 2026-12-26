@@ -847,6 +847,41 @@ def test_quaternion_translation_jacobian_chains_through_gyro_step() -> None:
     )
 
 
+def test_quaternion_translation_jacobian_includes_gyro_bias() -> None:
+    """The gyro bias turns the head, which redirects the measured acceleration."""
+    layout = get_layout("3d_cam_6dof_imu")
+    mean = jnp.zeros(layout.n)
+    quat = quaternion_from_rotation_vector(jnp.array([0.4, -0.2, 0.7]))
+    mean = mean.at[jnp.array(layout.heading_idx)].set(quat)
+    u_imu = jnp.array([0.02, -0.01, 0.03, 0.4, -0.1, 9.9])
+    dt, damping = 0.01, 0.2
+
+    def transition(x):
+        return dynamics_function(
+            x, u_imu, dt, damping, layout, enable_experimental_accel_translation=True
+        )
+
+    expected = jax.jacfwd(transition)(mean)
+    actual = build_quaternion_transition_jacobian(
+        mean,
+        transition(mean),
+        dt,
+        damping,
+        layout,
+        u_imu=u_imu,
+        enable_experimental_accel_translation=True,
+    )
+
+    for rows in (layout.vel_idx, layout.pos_idx):
+        block = np.ix_(rows, layout.bias_gyro_idx)
+        expected_block = np.asarray(expected)[block]
+        largest = np.abs(expected_block).max()
+        assert largest > 0.0
+        np.testing.assert_allclose(
+            np.asarray(actual)[block], expected_block, atol=0.01 * largest
+        )
+
+
 def test_ekf_3d_iekf_iterations_do_not_recount_linear_measurement() -> None:
     layout = get_layout("3d_cam_6dof_imu")
     mean = jnp.zeros(layout.n)

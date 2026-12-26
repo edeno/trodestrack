@@ -1751,9 +1751,8 @@ def build_quaternion_transition_jacobian(
     projector = jnp.eye(4, dtype=dtype) - jnp.outer(q_pred, q_pred)
 
     bias_gyro_block_unnormalized = -dt_arr * body_rotation_to_quaternion(q_prev)
-    F_x = F_x.at[quat_idx[:, None], gyro_bias_idx[None, :]].set(
-        projector @ bias_gyro_block_unnormalized
-    )
+    bias_gyro_block = projector @ bias_gyro_block_unnormalized
+    F_x = F_x.at[quat_idx[:, None], gyro_bias_idx[None, :]].set(bias_gyro_block)
 
     gyro_meas = jnp.asarray(u_imu, dtype=dtype)[:3]
     bias_gyro = linearization_mean[gyro_bias_idx]
@@ -1818,6 +1817,8 @@ def build_quaternion_transition_jacobian(
             # Compose it with the same q_prev -> q_next transition block used
             # above so this F_x block is also with respect to the prior state.
             d_accel_world_d_q_prev = d_accel_world_d_q @ quat_self_block
+            # The gyro bias acts through q_next too: it changes the turn of this step.
+            d_accel_world_d_bias_gyro = d_accel_world_d_q @ bias_gyro_block
 
             for dim, (pos_i, vel_i) in enumerate(
                 zip(layout.pos_idx, layout.vel_idx, strict=True)
@@ -1825,6 +1826,12 @@ def build_quaternion_transition_jacobian(
                 F_x = F_x.at[vel_i, quat_idx].set(dt_arr * d_accel_world_d_q_prev[dim])
                 F_x = F_x.at[pos_i, quat_idx].set(
                     0.5 * dt_arr**2 * d_accel_world_d_q_prev[dim]
+                )
+                F_x = F_x.at[vel_i, gyro_bias_idx].set(
+                    dt_arr * d_accel_world_d_bias_gyro[dim]
+                )
+                F_x = F_x.at[pos_i, gyro_bias_idx].set(
+                    0.5 * dt_arr**2 * d_accel_world_d_bias_gyro[dim]
                 )
 
     return F_x
