@@ -494,9 +494,9 @@ class ZoneTriggerSpec(BaseModel):
 class RFIDReaderSpec(BaseModel):
     """An RFID reader source.
 
-    ``effective_radius_m`` is the detection range; treated as ``√2·σ`` of an
-    isotropic 2D Gaussian fit to a uniform disc of that radius, so
-    ``σ = r/√2`` and the covariance is ``(r²/2)·I``.
+    ``effective_radius_m`` is the detection range. The reader fires when the tag
+    enters or leaves that range, so the tag is then on a ring of this radius. The
+    position variance over such a ring is ``r²/2`` per axis, so ``σ = r/√2``.
     """
 
     model_config = ConfigDict(extra="forbid")

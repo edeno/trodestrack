@@ -41,7 +41,7 @@ _KNOWN_GYRO_SCALES = (
 class EventChannel:
     """Resolved TTL-event channel data for a session.
 
-    Either all four fields are present (TTL events configured and loaded)
+    Either all fields are present (TTL events configured and loaded)
     or this object is None entirely. Replaces four parallel Optional
     fields on PreparedSession that had to move together.
     """
@@ -50,6 +50,7 @@ class EventChannel:
     anchors: np.ndarray  # (n_sources, 2)
     covariances: np.ndarray  # (n_sources, 2, 2)
     indices_per_frame: np.ndarray  # (n_cam, max_events_per_frame), int32, -1 padded
+    delays_per_frame: np.ndarray  # (n_cam, max_events_per_frame), s from event to frame
 
     def __post_init__(self) -> None:
         if not self.sources:
@@ -493,7 +494,7 @@ def _attach_ttl_events(session: PreparedSession) -> PreparedSession:
     covariances = np.stack([src.covariance for src in sources], axis=0)
 
     t_evt, source_id, edge = load_ttl_events(cfg.events_file)
-    indices, ttl_diagnostics = per_frame_event_indices(
+    indices, delays, ttl_diagnostics = per_frame_event_indices(
         t_evt,
         source_id,
         edge,
@@ -517,6 +518,7 @@ def _attach_ttl_events(session: PreparedSession) -> PreparedSession:
         anchors=anchors,
         covariances=covariances,
         indices_per_frame=indices,
+        delays_per_frame=delays,
     )
     return replace(session, diagnostics=diagnostics, events=channel)
 

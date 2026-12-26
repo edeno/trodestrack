@@ -95,7 +95,7 @@ def _events_to_dense(events, specs, t_cam, max_events_per_frame=4):
     t_evt = np.array([e.time for e in events])
     sid = np.array([e.source_id for e in events], dtype=int)
     edge = np.array([EDGE_TO_INT[e.edge] for e in events], dtype=int)
-    indices, _ttl_diagnostics = per_frame_event_indices(
+    indices, _delays, _ttl_diagnostics = per_frame_event_indices(
         t_evt,
         sid,
         edge,
@@ -418,4 +418,57 @@ def test_4x4_beam_grid_5s_dropout_rmse_benchmark(filter_label, filter_fn, config
         f"{filter_label.upper()}: 4×4 beam grid did not yield ≥30% RMSE reduction "
         f"during 5s dropout. baseline RMSE={rmse_baseline:.4f} m, "
         f"with-events RMSE={rmse_events:.4f} m, reduction={reduction * 100:.1f}%"
+    )
+
+
+@pytest.mark.parametrize(
+    ("run_filter", "config"),
+    [(extended_kalman_filter, EKFConfig), (unscented_kalman_filter, UKFConfig)],
+)
+def test_beam_crossing_between_frames_does_not_shift_the_track(
+    run_filter, config
+) -> None:
+    """A beam broken just after a frame says where the animal was, not where it is."""
+    speed, fs_cam = 1.0, 25.0
+    t_cam = np.arange(50) / fs_cam
+    t_imu = np.arange(400) / 200.0
+    truth = np.column_stack([speed * t_cam, np.zeros_like(t_cam)])
+    half_pair = np.array([0.02, 0.0])
+    # The camera is lost shortly before the animal breaks the beam.
+    frame = 40
+    t_event = t_cam[frame - 1] + 0.002
+    mask = np.ones(t_cam.size, dtype=bool)
+    mask[frame - 5 : frame + 1] = False
+    beam = BeamSpec(
+        id=1, emitter=(speed * t_event, -0.1), receiver=(speed * t_event, 0.1)
+    )
+    source = beam.to_event_source()
+    indices, delays, _ = per_frame_event_indices(
+        np.array([t_event]),
+        np.array([1]),
+        np.array([EDGE_TO_INT[beam.active_edge]]),
+        t_cam,
+        source_active_edges={1: EDGE_TO_INT[beam.active_edge]},
+        source_id_to_index={1: 0},
+        max_events_per_frame=2,
+    )
+    assert delays[frame, 0] == pytest.approx(t_cam[frame] - t_event, abs=1e-6)
+
+    result = run_filter(
+        config(led_distance=0.04, damping_coeff=0.0, process_noise_vel=1.0),
+        t_imu,
+        np.zeros((t_imu.size, 3)),
+        t_cam,
+        truth - half_pair,
+        truth + half_pair,
+        mask,
+        event_source_anchors=source.anchor[None],
+        event_source_covariances=source.covariance[None],
+        event_indices_per_frame=indices,
+        event_delays_per_frame=delays,
+    )
+
+    # Ignoring the delay would pull the animal back by almost a frame: 38 mm.
+    assert float(result.filtered_means[frame, 0]) == pytest.approx(
+        truth[frame, 0], abs=0.005
     )

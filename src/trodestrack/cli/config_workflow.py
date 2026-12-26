@@ -90,6 +90,9 @@ def prepare_config_filter_run(args: argparse.Namespace) -> ConfigFilterRun:
         event_indices_per_frame=(
             session.events.indices_per_frame if session.events is not None else None
         ),
+        event_delays_per_frame=(
+            session.events.delays_per_frame if session.events is not None else None
+        ),
     )
     # ``run_real_data_safety_check`` can raise *before* returning a
     # ``SafetyReport`` (e.g. no finite dual-LED frame, or no finite
@@ -201,6 +204,7 @@ def save_filter_outputs(run: ConfigFilterRun) -> None:
         bundle["event_source_anchors"] = run.session.events.anchors
         bundle["event_source_covariances"] = run.session.events.covariances
         bundle["event_indices_per_frame"] = run.session.events.indices_per_frame
+        bundle["event_delays_per_frame"] = run.session.events.delays_per_frame
         ttl_diag = run.session.diagnostics.get("ttl_events")
         if isinstance(ttl_diag, dict):
             bundle["event_source_ids"] = np.asarray(

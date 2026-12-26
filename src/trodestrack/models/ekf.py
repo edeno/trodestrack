@@ -246,6 +246,7 @@ def _extended_kalman_filter_impl(
     event_source_anchors_jax: jnp.ndarray,
     event_source_covariances_jax: jnp.ndarray,
     event_indices_per_frame_jax: jnp.ndarray,
+    event_delays_per_frame_jax: jnp.ndarray,
     imu_steps: ImuSteps,
     *,
     config_for_filter: EKFConfig,
@@ -375,6 +376,7 @@ def _extended_kalman_filter_impl(
             state_after_zupt,
             event_model,
             event_source_indices,
+            event_delays_per_frame_jax[t_idx],
         )
 
         log_lik_k = log_lik_camera + log_lik_zupt + log_lik_event
@@ -931,6 +933,7 @@ def extended_kalman_filter(
     event_source_anchors: np.ndarray | None = None,
     event_source_covariances: np.ndarray | None = None,
     event_indices_per_frame: np.ndarray | None = None,
+    event_delays_per_frame: np.ndarray | None = None,
 ) -> EKFResult:
     """Run Extended Kalman Filter on a full trajectory.
 
@@ -967,6 +970,10 @@ def extended_kalman_filter(
     conf_cam : np.ndarray | None, optional
         Confidence scores (N_cam, 4) for [x1,y1,x2,y2] in [0, 1]. If provided,
         measurement noise is scaled per-dimension.
+    event_delays_per_frame : np.ndarray | None, optional
+        Time from each event to its camera frame (s), shaped like
+        ``event_indices_per_frame``. The event is compared with where the animal
+        was that long before the frame. None means zero.
 
     Returns
     -------
@@ -1036,11 +1043,13 @@ def extended_kalman_filter(
         event_source_anchors_jax,
         event_source_covariances_jax,
         event_indices_per_frame_jax,
+        event_delays_per_frame_jax,
         max_events_per_frame,
     ) = resolve_event_inputs(
         event_source_anchors,
         event_source_covariances,
         event_indices_per_frame,
+        event_delays_per_frame,
         n_cam=int(t_cam_jax.shape[0]),
         func_name="extended_kalman_filter",
     )
@@ -1099,6 +1108,7 @@ def extended_kalman_filter(
         event_source_anchors_jax,
         event_source_covariances_jax,
         event_indices_per_frame_jax,
+        event_delays_per_frame_jax,
         imu_steps,
         config_for_filter=config_for_filter,
         layout=layout,

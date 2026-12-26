@@ -311,7 +311,7 @@ source_id_to_index = {s.id: i for i, s in enumerate(specs)}
 source_active_edges = {s.id: EDGE[s.active_edge] for s in specs}
 
 # t_evt / sid / edge come from your events parquet (or load_ttl_events).
-indices = per_frame_event_indices(
+indices, delays, diagnostics = per_frame_event_indices(
     t_evt, sid, edge, t_cam,
     source_active_edges=source_active_edges,
     source_id_to_index=source_id_to_index,
@@ -323,6 +323,7 @@ result = extended_kalman_filter(
     event_source_anchors=anchors,
     event_source_covariances=covariances,
     event_indices_per_frame=indices,
+    event_delays_per_frame=delays,
 )
 ```
 

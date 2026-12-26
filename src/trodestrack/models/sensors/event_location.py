@@ -62,12 +62,13 @@ def _coerce_event_floats(arr, *, name: str) -> np.ndarray:
 
 def _empty_event_channel(
     n_cam: int, pad_width: int = NO_EVENT_PAD_WIDTH
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, int]:
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, int]:
     """No-op event channel: one dummy source, all-sentinel indices."""
     return (
         jnp.zeros((1, 2), dtype=jnp.float32),
         jnp.broadcast_to(jnp.eye(2, dtype=jnp.float32), (1, 2, 2)),
         jnp.full((n_cam, pad_width), -1, dtype=jnp.int32),
+        jnp.zeros((n_cam, pad_width), dtype=jnp.float32),
         pad_width,
     )
 
@@ -76,17 +77,19 @@ def resolve_event_inputs(
     event_source_anchors: np.ndarray | None,
     event_source_covariances: np.ndarray | None,
     event_indices_per_frame: np.ndarray | None,
+    event_delays_per_frame: np.ndarray | None = None,
     *,
     n_cam: int,
     func_name: str = "kalman_filter",
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, int]:
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, int]:
     """Validate optional event arguments and return JAX-ready dense arrays.
 
     Shared between ``extended_kalman_filter`` and
     ``unscented_kalman_filter``. If all three arguments are ``None`` the
     wrapper builds a no-op event channel (one dummy source, all-sentinel
     indices). If any one is provided, all three are required, validated
-    for dtype/shape/range, and returned as JAX arrays.
+    for dtype/shape/range, and returned as JAX arrays. ``event_delays_per_frame``
+    is optional and defaults to events that happen exactly at their camera frame.
 
     The validation here is what protects the JIT'd core: ``EventLocationModel``
     skips its host-side PSD check when arrays are JAX tracers, so this
@@ -104,6 +107,11 @@ def resolve_event_inputs(
             "provided together (all None disables the channel)."
         )
     if not any(provided):
+        if event_delays_per_frame is not None:
+            raise ValueError(
+                f"{func_name} event channel: event_delays_per_frame needs the other "
+                "event arguments."
+            )
         return _empty_event_channel(n_cam)
 
     anchors = _coerce_event_floats(event_source_anchors, name="event_source_anchors")
@@ -194,6 +202,22 @@ def resolve_event_inputs(
             "event_indices_per_frame padded entries must be exactly -1; "
             "negative values other than -1 are not allowed."
         )
+    if event_delays_per_frame is None:
+        delays = np.zeros(indices.shape)
+    else:
+        delays = _coerce_event_floats(
+            event_delays_per_frame, name="event_delays_per_frame"
+        )
+    if delays.shape != indices.shape:
+        raise ValueError(
+            "event_delays_per_frame must have the shape of event_indices_per_frame "
+            f"{indices.shape}; got {delays.shape}."
+        )
+    if not np.all(np.isfinite(delays)) or np.any(delays < 0.0):
+        raise ValueError(
+            "event_delays_per_frame must be finite and nonnegative: each event "
+            "happens before or at its camera frame."
+        )
     if n_sources == 0:
         return _empty_event_channel(n_cam)
 
@@ -201,6 +225,7 @@ def resolve_event_inputs(
         jnp.asarray(anchors, dtype=jnp.float32),
         jnp.asarray(covariances, dtype=jnp.float32),
         jnp.asarray(indices, dtype=jnp.int32),
+        jnp.asarray(delays, dtype=jnp.float32),
         int(indices.shape[1]),
     )
 
@@ -273,7 +298,10 @@ class EventLocationModel:
         H_pos = H_pos.at[0, layout.pos_idx[0]].set(1.0)
         H_pos = H_pos.at[1, layout.pos_idx[1]].set(1.0)
         self._H_pos = H_pos
-        self._H_full = jnp.tile(H_pos, (self.max_events_per_frame, 1))
+        self._vel_idx = jnp.asarray(layout.vel_idx[:2], dtype=jnp.int32)
+        H_vel = jnp.zeros((2, layout.n), dtype=dtype)
+        H_vel = H_vel.at[jnp.arange(2), self._vel_idx].set(1.0)
+        self._H_vel = H_vel
         self._sentinel_R = jnp.eye(2, dtype=dtype) * jnp.asarray(
             SENTINEL_R_SCALAR, dtype=dtype
         )
@@ -294,23 +322,41 @@ class EventLocationModel:
         state_mean: jnp.ndarray,
         *,
         source_indices: jnp.ndarray,
+        delays: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
+        """Position at the time of each event, ``(2 * max_events_per_frame,)``.
+
+        ``delays`` ``(max_events_per_frame,)`` is the time from each event to the
+        camera frame (s). The animal is moved back by that time at its current
+        velocity.
+        """
         del source_indices  # h(x) does not depend on which source is active
-        pos = self._state_position(state_mean)
-        return jnp.tile(pos, self.max_events_per_frame)
+        velocity = state_mean[self._vel_idx].astype(self.dtype)
+        positions = (
+            self._state_position(state_mean) - self._delays(delays)[:, None] * velocity
+        )
+        return positions.reshape(self.stacked_meas_dim)
+
+    def _delays(self, delays: jnp.ndarray | None) -> jnp.ndarray:
+        if delays is None:
+            return jnp.zeros(self.max_events_per_frame, dtype=self.dtype)
+        return jnp.asarray(delays, dtype=self.dtype)
 
     def jacobian(
         self,
         state_mean: jnp.ndarray,
         *,
         source_indices: jnp.ndarray,
+        delays: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
-        del state_mean  # H_pos is shape-independent of state_mean values
+        del state_mean  # the model is linear
         # Sentinel rows are zeroed: combined with sentinel innov=0 and the
         # well-conditioned sentinel R block, this guarantees the Kalman
         # gain on those rows is exactly zero.
         row_mask = self.valid_event_mask(source_indices)
-        return self._H_full * row_mask[:, None].astype(self.dtype)
+        H = self._H_pos - self._delays(delays)[:, None, None] * self._H_vel
+        H = H.reshape(self.stacked_meas_dim, self.layout.n)
+        return H * row_mask[:, None].astype(self.dtype)
 
     def meas_cov(self, *, source_indices: jnp.ndarray) -> jnp.ndarray:
         valid = source_indices >= 0
@@ -342,6 +388,7 @@ def update_event_location(
     state: FilterState,
     model: EventLocationModel,
     source_indices: jnp.ndarray,
+    delays: jnp.ndarray | None = None,
 ) -> tuple[FilterState, jnp.ndarray]:
     """Apply the stacked TTL event-location update for one camera frame.
 
@@ -354,6 +401,8 @@ def update_event_location(
     source_indices : jnp.ndarray, shape (max_events_per_frame,), int
         Compact source indices for the events active in this frame; padded
         with ``-1``.
+    delays : jnp.ndarray | None, shape (max_events_per_frame,)
+        Time from each event to the camera frame (s). None means zero.
 
     Returns
     -------
@@ -372,8 +421,8 @@ def update_event_location(
     def do_update(_) -> tuple[FilterState, jnp.ndarray]:
         m_prior, P_prior = state.mean, state.cov
 
-        meas_pred = model.predict(m_prior, source_indices=source_indices)
-        H = model.jacobian(m_prior, source_indices=source_indices)
+        meas_pred = model.predict(m_prior, source_indices=source_indices, delays=delays)
+        H = model.jacobian(m_prior, source_indices=source_indices, delays=delays)
         R = model.meas_cov(source_indices=source_indices)
         innov = model.innovation(source_indices=source_indices, meas_pred=meas_pred)
 

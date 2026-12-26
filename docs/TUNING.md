@@ -538,7 +538,8 @@ anisotropic 2x2 covariance):
 - `sigma_m` (zones): the activation tolerance — make it match the
   physical zone radius so the rat is plausibly within ±σ.
 - `effective_radius_m` (RFID): the detection range. The implementation
-  treats this as √2·σ of an isotropic Gaussian fit to the uniform disc.
+  treats this as √2·σ of an isotropic Gaussian: the reader fires when the tag
+  enters the range, so the tag is on the edge of the disc, not anywhere in it.
 - `max_events_per_frame` (config-level): static pad width for
   per-frame events. Raise if the loader rejects with "more than
   max_events_per_frame TTL events".

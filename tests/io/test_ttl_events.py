@@ -264,6 +264,7 @@ def test_event_channel_rejects_inconsistent_anchor_shape():
             anchors=np.zeros((1, 2)),
             covariances=np.zeros((2, 2, 2)),
             indices_per_frame=np.full((10, 4), -1, dtype=np.int32),
+            delays_per_frame=np.zeros((10, 4)),
         )
 
 
@@ -280,6 +281,7 @@ def test_event_channel_rejects_inconsistent_covariance_shape():
             anchors=np.zeros((1, 2)),
             covariances=np.zeros((1, 3, 3)),
             indices_per_frame=np.full((10, 4), -1, dtype=np.int32),
+            delays_per_frame=np.zeros((10, 4)),
         )
 
 
@@ -292,6 +294,7 @@ def test_event_channel_rejects_empty_sources():
             anchors=np.zeros((0, 2)),
             covariances=np.zeros((0, 2, 2)),
             indices_per_frame=np.full((10, 4), -1, dtype=np.int32),
+            delays_per_frame=np.zeros((10, 4)),
         )
 
 
@@ -487,7 +490,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([7])
         edge = np.array([0])  # fall
         t_cam = np.array([0.0, 0.05, 0.1])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -510,7 +513,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([1, 2])
         edge = np.array([0, 1])
         t_cam = np.array([0.0, 0.05])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -529,7 +532,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([1, 1])
         edge = np.array([1, 0])  # rise then fall
         t_cam = np.array([0.0, 0.05])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -579,7 +582,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([1, 1])
         edge = np.array([0, 0])
         t_cam = np.array([0.0, 0.05])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -601,7 +604,7 @@ class TestPerFrameEventIndices:
         t_evt = np.array([0.02, 0.06, -0.01, 0.04, 0.08, 0.20, 0.12])
         edge = np.array([0, 0, 1, 1, 1, 1, 1])
         source_id = np.array([1, 1, 1, 1, 1, 1, 1])
-        _result, diag = per_frame_event_indices(
+        _result, _delays, diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -623,7 +626,7 @@ class TestPerFrameEventIndices:
         edge = np.array([], dtype=int)
         t_cam = np.array([0.0, 0.05, 0.1])
         with pytest.warns(UserWarning, match="events file is empty"):
-            result, diag = per_frame_event_indices(
+            result, _delays, diag = per_frame_event_indices(
                 t_evt,
                 source_id,
                 edge,
@@ -665,7 +668,7 @@ class TestPerFrameEventIndices:
         edge = np.array([0, 0])
         t_cam = np.array([0.0, 0.05, 0.1])
         with pytest.warns(UserWarning, match="20"):
-            _result, diag = per_frame_event_indices(
+            _result, _delays, diag = per_frame_event_indices(
                 t_evt,
                 source_id,
                 edge,

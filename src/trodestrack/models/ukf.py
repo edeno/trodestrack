@@ -814,6 +814,7 @@ def _unscented_kalman_filter_impl(
     event_source_anchors_jax: jnp.ndarray,
     event_source_covariances_jax: jnp.ndarray,
     event_indices_per_frame_jax: jnp.ndarray,
+    event_delays_per_frame_jax: jnp.ndarray,
     imu_steps: ImuSteps,
     *,
     config_for_filter: UKFConfig,
@@ -955,6 +956,7 @@ def _unscented_kalman_filter_impl(
             state_after_zupt,
             event_model,
             event_source_indices,
+            event_delays_per_frame_jax[t_idx],
         )
 
         log_lik_k = log_lik_camera + log_lik_zupt + log_lik_event
@@ -1045,6 +1047,7 @@ def unscented_kalman_filter(
     event_source_anchors: np.ndarray | None = None,
     event_source_covariances: np.ndarray | None = None,
     event_indices_per_frame: np.ndarray | None = None,
+    event_delays_per_frame: np.ndarray | None = None,
 ) -> UKFResult:
     """Run Unscented Kalman Filter on a full trajectory.
 
@@ -1094,6 +1097,10 @@ def unscented_kalman_filter(
     event_indices_per_frame : np.ndarray | None, optional
         Padded compact source indices ``(N_cam, max_events_per_frame)``,
         sentinel ``-1`` for unused slots.
+    event_delays_per_frame : np.ndarray | None, optional
+        Time from each event to its camera frame (s), shaped like
+        ``event_indices_per_frame``. The event is compared with where the animal
+        was that long before the frame. None means zero.
 
     Returns
     -------
@@ -1195,11 +1202,13 @@ def unscented_kalman_filter(
         event_source_anchors_jax,
         event_source_covariances_jax,
         event_indices_per_frame_jax,
+        event_delays_per_frame_jax,
         max_events_per_frame,
     ) = resolve_event_inputs(
         event_source_anchors,
         event_source_covariances,
         event_indices_per_frame,
+        event_delays_per_frame,
         n_cam=int(t_cam_jax.shape[0]),
         func_name="unscented_kalman_filter",
     )
@@ -1226,6 +1235,7 @@ def unscented_kalman_filter(
         event_source_anchors_jax,
         event_source_covariances_jax,
         event_indices_per_frame_jax,
+        event_delays_per_frame_jax,
         imu_steps,
         config_for_filter=config_for_filter,
         layout=layout,
