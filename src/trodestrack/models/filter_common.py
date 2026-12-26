@@ -1864,13 +1864,24 @@ class FrameRejection(NamedTuple):
     Attributes
     ----------
     camera : jnp.ndarray
-        The LED positions, and with them the heading.
+        The LED positions, and with them the heading, because they disagree with
+        the estimate. Boolean scalar, like the others.
     heading : jnp.ndarray
         The heading alone, while the LED center was accepted.
+    spacing : jnp.ndarray
+        The whole frame, because the LEDs are further apart than they can be.
+        That is the camera's fault and says nothing about the estimate.
     """
 
     camera: jnp.ndarray
     heading: jnp.ndarray
+    spacing: jnp.ndarray
+
+    @classmethod
+    def none(cls) -> FrameRejection:
+        """Return the rejection of a frame from which nothing was rejected."""
+        no = jnp.asarray(False)
+        return cls(no, no, no)
 
 
 class RejectionRuns(NamedTuple):
@@ -1899,13 +1910,14 @@ class RejectionRuns(NamedTuple):
         self, rejection: FrameRejection, *, has_led: Array, has_heading: Array
     ) -> RejectionRuns:
         """Return the runs after a frame."""
-        judges_heading = has_heading & has_led & ~rejection.camera
+        judges_camera = has_led & ~rejection.spacing
+        judges_heading = has_heading & judges_camera & ~rejection.camera
 
         def extend(run: Array, is_judged: Array, is_rejected: Array) -> Array:
             return jnp.where(is_judged, jnp.where(is_rejected, run + 1, 0), run)
 
         return RejectionRuns(
-            camera=extend(self.camera, has_led, rejection.camera),
+            camera=extend(self.camera, judges_camera, rejection.camera),
             heading=extend(self.heading, judges_heading, rejection.heading),
         )
 

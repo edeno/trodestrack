@@ -169,9 +169,13 @@ class EKFResult(NamedTuple):
     usable_vision_mask : jnp.ndarray | None
         Boolean mask of camera frames with at least one finite LED observation.
     camera_rejected : jnp.ndarray | None
-        Frames ``(N_cam,)`` whose LEDs the outlier check rejected.
+        Frames ``(N_cam,)`` whose LEDs the outlier check rejected, all False if it
+        is off. Also False without camera data; see ``usable_vision_mask``. The next
+        prediction starts from a widened state, which is not stored.
     heading_rejected : jnp.ndarray | None
-        Frames ``(N_cam,)`` whose heading alone the outlier check rejected.
+        Frames ``(N_cam,)`` whose heading alone the outlier check rejected. False
+        does not mean that the heading was used: frames with a single LED or an
+        implausible LED spacing have none.
     """
 
     filtered_means: jnp.ndarray  # (N_cam, n)
@@ -388,7 +392,7 @@ def _extended_kalman_filter_impl(
             "predicted_mean": state_pred.mean,
             "predicted_cov": state_pred.cov,
             "usable_vision": frame_has_led,
-            "camera_rejected": rejection.camera,
+            "camera_rejected": rejection.camera | rejection.spacing,
             "heading_rejected": rejection.heading,
         }
 
@@ -716,12 +720,13 @@ def update_step(
     has_led = jnp.asarray(observation_is_valid, dtype=bool) & (
         both_leds | only_led1 | only_led2
     )
-    splits_pair = heading_model is not None and config.use_heading_measurement
+    splits_pair = (
+        heading_model is not None and heading_model.config.use_heading_measurement
+    )
     use_center = both_leds & splits_pair
 
     def no_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
-        no = jnp.asarray(False)
-        return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection(no, no)
+        return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection.none()
 
     def do_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
         # Confidence-scaled R diagonal.
@@ -787,14 +792,26 @@ def update_step(
         def keep_unless(is_rejected: jnp.ndarray, new: Any, old: Any) -> Any:
             return jax.tree.map(lambda a, b: jnp.where(is_rejected, b, a), new, old)
 
-        camera_rejected = is_outlier(nis, dof)
+        spacing_rejected = jnp.asarray(False)
+        if heading_model is not None:
+            spacing_rejected = (
+                config.use_mahalanobis_gating
+                & use_center
+                & heading_model.leds_too_far_apart(frame_idx)
+            )
+        camera_rejected = is_outlier(nis, dof) & ~spacing_rejected
+        discards_frame = camera_rejected | spacing_rejected
         updated, log_lik = keep_unless(
-            camera_rejected, (updated, log_lik), (prior, jnp.zeros_like(log_lik))
+            discards_frame, (updated, log_lik), (prior, jnp.zeros_like(log_lik))
         )
         if heading_model is None:
-            return updated, log_lik, FrameRejection(camera_rejected, jnp.asarray(False))
+            return (
+                updated,
+                log_lik,
+                FrameRejection.none()._replace(camera=camera_rejected),
+            )
 
-        use_heading = heading_model.use_measurement(frame_idx) & ~camera_rejected
+        use_heading = heading_model.use_measurement(frame_idx) & ~discards_frame
         with_heading, heading_log_lik = update_heading(
             updated, heading_model, frame_idx, use_heading, layout=layout
         )
@@ -809,7 +826,7 @@ def update_step(
         return (
             updated,
             log_lik + heading_log_lik,
-            FrameRejection(camera_rejected, heading_rejected),
+            FrameRejection(camera_rejected, heading_rejected, spacing_rejected),
         )
 
     return lax.cond(has_led, do_update, no_update, state)
