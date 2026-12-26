@@ -136,3 +136,35 @@ def test_iterated_update_crosses_plus_minus_pi(prior_heading: float) -> None:
     assert corrected_heading(prior_heading, turn) == pytest.approx(
         corrected_heading(0.0, turn), abs=1e-3
     )
+
+
+@pytest.mark.parametrize("hidden_s", [0.5, 2.0])
+@pytest.mark.parametrize(
+    ("run_filter", "config"),
+    [(extended_kalman_filter, EKFConfig), (unscented_kalman_filter, UKFConfig)],
+)
+def test_start_is_unknown_while_the_leds_are_hidden(
+    run_filter, config, hidden_s: float
+) -> None:
+    """The first visible pose says little about where the animal was before."""
+    t_cam = np.arange(0.0, hidden_s + 1.0, 1.0 / 30.0)
+    t_imu = np.arange(0.0, hidden_s + 1.0, 1.0 / 200.0)
+    speed = 0.5
+    truth = np.column_stack([speed * t_cam, np.zeros_like(t_cam)])
+    leds = _led_pair(truth, np.zeros(t_cam.size))
+    U_imu = np.tile([0.0, 0.0, 0.0, 9.81], (t_imu.size, 1))
+    visible = t_cam >= hidden_s
+
+    result = run_filter(
+        config(state_mode="2d_cam_3d_imu", led_distance=LED_DISTANCE),
+        t_imu,
+        U_imu,
+        t_cam,
+        *leds,
+        visible,
+    )
+
+    error = np.linalg.norm(np.asarray(result.filtered_means)[:, :2] - truth, axis=1)
+    claimed_sd = np.sqrt(np.asarray(result.filtered_covariances)[:, 0, 0])
+    assert np.all(error[~visible] < 3.0 * claimed_sd[~visible])
+    assert np.max(error[visible]) < 0.02

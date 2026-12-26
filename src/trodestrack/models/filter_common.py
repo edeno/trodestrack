@@ -2111,8 +2111,9 @@ def initialize_state(
 
     Notes
     -----
-    If all observations are invalid, initializes near the origin with large
-    uncertainty, allowing prediction-only filtering to proceed.
+    The state describes the first frame. If no LED is visible there, the mean is
+    the first pose seen later, but with large uncertainty, because the animal may
+    have moved in between. Without any LED it is the origin.
 
     This function is host-only and must not be called inside
     ``jax.jit``. It uses Python-level branching on observation validity
@@ -2129,6 +2130,7 @@ def initialize_state(
 
     valid_indices = jnp.where(valid_with_data)[0]
     has_valid_obs = len(valid_indices) > 0
+    starts_visible = has_valid_obs and bool(valid_indices[0] == 0)
     first_valid = valid_indices[0] if has_valid_obs else 0
 
     # Check LED validity at first valid frame
@@ -2162,7 +2164,9 @@ def initialize_state(
     heading_init = jnp.where(led1_valid & led2_valid, heading_from_leds, 0.0)
 
     # Build 8D default mean/cov, then adapt to layout based on desired state_mode
-    heading_std = jnp.where(led1_valid & led2_valid, jnp.pi / 4, jnp.pi / 2)
+    heading_std = jnp.where(
+        starts_visible & led1_valid & led2_valid, jnp.pi / 4, jnp.pi / 2
+    )
 
     mean8 = jnp.array(
         [
@@ -2177,25 +2181,19 @@ def initialize_state(
         ]
     )
 
-    # When *no* LED frame is valid we fall back to (0, 0) for position
-    # and (0, 0) for velocity — that mean is arbitrary, so the prior has
-    # to advertise that arbitrariness through a wide variance instead of
-    # the 0.1 m / 0.5 m/s defaults used when at least one frame
-    # observed an LED. Without this widening the docstring's "large
-    # uncertainty" claim was wrong: an all-invalid LED stream produced
-    # an over-confident origin prior (pos_var = 1e-4) that the filter
-    # then anchored against.
+    # Without an LED in the first frame the position there is a guess, so it needs a
+    # wide variance; otherwise the filter holds on to it and may reject the LEDs.
     # The first frame is used again as the first update, so the prior around it must
     # be wide compared with LED noise. It also has to cover the offset of a single
     # LED from the center.
     pos_var_valid = 0.1**2
     pos_var_uninformative = 10.0**2  # ~10 m std covers any reasonable arena
-    pos_var = jnp.where(has_valid_obs, pos_var_valid, pos_var_uninformative)
+    pos_var = jnp.where(starts_visible, pos_var_valid, pos_var_uninformative)
     # The velocity starts unknown. Two noisy frames 33 ms apart would only pin it to
     # about 0.3 m/s; the filter learns it from the frames that follow.
     vel_var_valid = 0.5**2
     vel_var_uninformative = 1.0**2  # 1 m/s std covers any reasonable speed
-    vel_var = jnp.where(has_valid_obs, vel_var_valid, vel_var_uninformative)
+    vel_var = jnp.where(starts_visible, vel_var_valid, vel_var_uninformative)
 
     cov8 = jnp.diag(
         jnp.array(
