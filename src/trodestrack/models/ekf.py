@@ -89,7 +89,7 @@ from trodestrack.models.filter_common import (
 )
 from trodestrack.models.filter_update import (
     ekf_projected_update,
-    find_wrong_led,
+    find_implausible_leds,
     finish_camera_update,
 )
 from trodestrack.models.filter_update import (
@@ -183,16 +183,17 @@ class EKFResult(NamedTuple):
     usable_vision_mask : jnp.ndarray | None
         Boolean mask of camera frames with at least one finite LED observation.
     camera_rejected : jnp.ndarray | None
-        Frames ``(N_cam,)`` whose LEDs the outlier check rejected, all False if it
-        is off. Also False without camera data; see ``usable_vision_mask``. The next
-        prediction starts from a widened state, which is not stored.
+        Frames ``(N_cam,)`` of which the outlier check let no LED through, all False
+        if it is off. Also False without camera data; see ``usable_vision_mask``. If
+        the LEDs disagreed with the estimate, the next prediction starts from a
+        widened state, which is not stored.
     heading_rejected : jnp.ndarray | None
         Frames ``(N_cam,)`` whose heading alone the outlier check rejected. False
         does not mean that the heading was used: frames with a single LED or an
         implausible LED spacing have none.
     led_rejected : jnp.ndarray | None
-        LEDs ``(N_cam, 2)`` that were ignored while the other one was used, because
-        the two were further apart than they can be.
+        LEDs ``(N_cam, 2)``, LED1 first, that the outlier check ignored while the
+        other one was used, because the two were further apart than they can be.
     """
 
     filtered_means: jnp.ndarray  # (N_cam, n)
@@ -379,7 +380,9 @@ def _extended_kalman_filter_impl(
             active=has_seen_vision_next
             & imu_stationary
             & stationary_context_next
-            & (rejection_runs.camera == 0),
+            & (rejection_runs.camera == 0)
+            # The camera speed still comes from both LEDs.
+            & ~rejection.leds.any(),
             layout=layout,
         )
 
@@ -714,14 +717,15 @@ def update_step(
         State index mapping.
     heading_model : HeadingPseudoModel | None
         If given and enabled, an LED pair is used as its center and its heading
-        instead of as two positions.
+        instead of as two positions. The outlier check then also looks for pairs
+        that are too far apart and uses only one LED of them, or none.
 
     Returns
     -------
     state : EKFState
         Updated state, or the predicted one if the frame was not used.
     log_likelihood : jnp.ndarray
-        Log-likelihood of the frame (scalar), zero if it was not used.
+        Log-likelihood of what was used (scalar), zero if nothing was.
     rejection : FrameRejection
         What the Mahalanobis gate rejected.
 
@@ -750,7 +754,7 @@ def update_step(
         R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
 
         H_prior = camera_model.jacobian(prior.mean)
-        wrong_led = find_wrong_led(
+        implausible = find_implausible_leds(
             camera_model.innovation(frame_idx, camera_model.predict(prior.mean)),
             H_prior @ prior.cov @ H_prior.T + jnp.diag(R_diag),
             config,
@@ -758,9 +762,10 @@ def update_step(
             heading_model=heading_model,
             frame_idx=frame_idx,
         )
-        uses_both = both_leds & ~wrong_led.any()
-        uses_led1 = only_led1 | wrong_led[1]
-        uses_led2 = only_led2 | wrong_led[0]
+        # If neither LED is plausible, the frame is rejected whatever is used here.
+        uses_both = both_leds & (implausible[0] == implausible[1])
+        uses_led1 = only_led1 | (implausible[1] & ~implausible[0])
+        uses_led2 = only_led2 | (implausible[0] & ~implausible[1])
         use_center = uses_both & (heading_model is not None)
         transform, R_diag = led_center_transform(R_diag, use_center)
 
@@ -813,18 +818,18 @@ def update_step(
         nis, log_lik = nis_all[-1], log_lik_all[-1]
         dof = jnp.where(uses_both & ~use_center, 4, 2)
 
-        state, log_lik, rejection = finish_camera_update(
+        return finish_camera_update(
             prior,
             updated,
             nis,
             log_lik,
             config,
             dof=dof,
-            both_leds=uses_both,
+            both_leds=both_leds,
+            implausible_leds=implausible,
             heading_model=heading_model,
             frame_idx=frame_idx,
         )
-        return state, log_lik, rejection._replace(leds=wrong_led)
 
     return lax.cond(has_led, do_update, no_update, state)
 

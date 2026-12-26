@@ -446,7 +446,7 @@ def _is_outlier(
     return config.use_mahalanobis_gating & ~(distance < threshold)
 
 
-def find_wrong_led(
+def find_implausible_leds(
     innovation: jnp.ndarray,
     S: jnp.ndarray,
     config: FilterCoreConfig,
@@ -455,10 +455,10 @@ def find_wrong_led(
     heading_model: HeadingPseudoModel | None,
     frame_idx: int,
 ) -> jnp.ndarray:
-    """Find the LED to ignore when a pair is further apart than it can be.
+    """Find the LEDs that do not fit the estimate in a pair that is too far apart.
 
-    One of the two is then not an LED, but probably a reflection. It is the one
-    that is implausible on its own, provided that the other one is not.
+    At least one LED of such a pair is probably a reflection. If only one does not
+    fit, it is that one. If neither fits, the estimate is wrong as well.
 
     Parameters
     ----------
@@ -471,26 +471,24 @@ def find_wrong_led(
     both_leds : jnp.ndarray
         Whether both LEDs are visible (boolean scalar).
     heading_model : HeadingPseudoModel | None
-        Heading measurement, which knows the LED spacing. Without it no LED is
-        singled out.
+        Heading measurement, which knows the LED spacing. Without it the spacing is
+        not checked.
     frame_idx : int
         Frame index.
 
     Returns
     -------
     jnp.ndarray
-        Which LED to ignore, boolean ``(2,)``. Both are False if the spacing is
-        possible, or if the estimate fits both LEDs or neither.
+        Boolean ``(2,)``, LED1 first. Both are False if the outlier check is off, an
+        LED is missing, the spacing is possible, or both LEDs fit.
     """
     if heading_model is None:
         return jnp.zeros(2, dtype=bool)
     residuals = innovation.reshape(2, 2)
     covariances = jnp.stack([S[:2, :2], S[2:, 2:]])
     distances = jax.vmap(lambda r, cov: r @ psd_solve(cov, r))(residuals, covariances)
-    is_wrong = _is_outlier(distances, 2, config)
     return (
-        is_wrong
-        & (is_wrong[0] != is_wrong[1])
+        _is_outlier(distances, 2, config)
         & both_leds
         & heading_model.leds_too_far_apart(frame_idx)
     )
@@ -505,6 +503,7 @@ def finish_camera_update(
     *,
     dof: jnp.ndarray,
     both_leds: jnp.ndarray,
+    implausible_leds: jnp.ndarray,
     heading_model: HeadingPseudoModel | None,
     frame_idx: int,
 ) -> tuple[FilterState, jnp.ndarray, FrameRejection]:
@@ -529,7 +528,10 @@ def finish_camera_update(
     dof : jnp.ndarray
         Degrees of freedom of ``nis`` (integer scalar).
     both_leds : jnp.ndarray
-        Whether both LEDs were used (boolean scalar).
+        Whether both LEDs are visible (boolean scalar).
+    implausible_leds : jnp.ndarray
+        Result of ``find_implausible_leds`` ``(2,)``. If one is True, the position
+        update must have used the other LED only.
     heading_model : HeadingPseudoModel | None
         Heading measurement, None if the pair was used as two positions.
     frame_idx : int
@@ -549,9 +551,12 @@ def finish_camera_update(
         spacing_rejected = (
             config.use_mahalanobis_gating
             & both_leds
+            & ~implausible_leds.any()
             & heading_model.leds_too_far_apart(frame_idx)
         )
-    camera_rejected = _is_outlier(nis, dof, config) & ~spacing_rejected
+    camera_rejected = implausible_leds.all() | (
+        _is_outlier(nis, dof, config) & ~spacing_rejected
+    )
     discards_frame = camera_rejected | spacing_rejected
     state = jax.tree.map(
         lambda old, new: jnp.where(discards_frame, old, new), prior, updated
@@ -582,5 +587,6 @@ def finish_camera_update(
             camera=camera_rejected,
             heading=heading_rejected,
             spacing=spacing_rejected,
+            leds=implausible_leds & ~camera_rejected,
         ),
     )
