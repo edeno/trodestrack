@@ -25,12 +25,16 @@ from jax import jacfwd, lax, vmap
 from trodestrack.models.ekf import EKF3DResult, EKFConfig, EKFResult
 from trodestrack.models.filter_common import (
     ImuSteps,
+    apply_correction,
     build_quaternion_transition_jacobian,
     compute_imu_steps,
+    difference_jacobian,
     dynamics_function,
     normalize_state_orientation,
     psd_solve,
+    rebase_jacobian,
     scan_imu_steps,
+    state_difference,
     state_yaw,
     symmetrize,
     validate_imu_input_shape,
@@ -202,7 +206,14 @@ def _transition_mean_and_jacobian(
         has_imu=has_imu,
     )
 
-    return normalize_state_orientation(mean_pred, layout), F_x
+    # The Jacobian is relative to the linearization states, the errors to the means.
+    mean_pred = normalize_state_orientation(mean_pred, layout)
+    F_x = (
+        rebase_jacobian(mean_pred, linearization_pred, layout)
+        @ F_x
+        @ rebase_jacobian(linearization_mean, state_mean, layout)
+    )
+    return mean_pred, F_x
 
 
 def _rts_smoother_impl(
@@ -295,31 +306,16 @@ def _rts_smoother_impl(
             t, filtered_mean, filtered_cov, lin_mean
         )
 
-        smoothed_mean_next_aligned = smoothed_mean_next
-        if layout.has_heading_2d:
-            h_idx = get_heading_index(layout)
-            resid = smoothed_mean_next_aligned - m_pred
-            resid = resid.at[h_idx].set(wrap_angle(resid[h_idx]))
-        elif layout.has_quaternion_orientation:
-            quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
-            sign = jnp.where(
-                jnp.dot(smoothed_mean_next[quat_idx], m_pred[quat_idx]) < 0.0,
-                jnp.asarray(-1.0, dtype=smoothed_mean_next.dtype),
-                jnp.asarray(1.0, dtype=smoothed_mean_next.dtype),
-            )
-            smoothed_mean_next_aligned = smoothed_mean_next.at[quat_idx].set(
-                sign * smoothed_mean_next[quat_idx]
-            )
-            resid = smoothed_mean_next_aligned - m_pred
-        else:
-            resid = smoothed_mean_next_aligned - m_pred
+        resid = state_difference(smoothed_mean_next, m_pred, layout)
+        if layout.has_quaternion_orientation:
+            to_resid = difference_jacobian(smoothed_mean_next, m_pred, layout)
+            smoothed_cov_next = to_resid @ smoothed_cov_next @ to_resid.T
 
-        smoothed_mean = filtered_mean + G @ resid
-        smoothed_mean = normalize_state_orientation(smoothed_mean, layout)
         smoothed_cov = filtered_cov + G @ (smoothed_cov_next - P_pred) @ G.T
-        smoothed_cov = symmetrize(smoothed_cov)
-
-        return (smoothed_mean, smoothed_cov), (smoothed_mean, smoothed_cov)
+        smoothed = apply_correction(
+            filtered_mean, G @ resid, symmetrize(smoothed_cov), layout
+        )
+        return tuple(smoothed), tuple(smoothed)
 
     def run_one_iteration(
         lin_means_current: jnp.ndarray,
