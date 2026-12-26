@@ -172,6 +172,23 @@ def test_scale_is_undetermined_without_turning() -> None:
     assert np.isnan(estimate.gyro_scale_ratio)
 
 
+def test_scale_is_undetermined_for_a_perfectly_still_recording() -> None:
+    recording = _recording()
+    n_cam = recording.t_cam.size
+
+    estimate = estimate_imu_mounting(
+        t_imu=recording.t_imu,
+        gyro_xyz=np.zeros_like(recording.gyro_body),
+        accel_xyz=np.tile([0.0, 0.0, -GRAVITY], (recording.t_imu.size, 1)),
+        t_cam=recording.t_cam,
+        led1=np.zeros((n_cam, 2)),
+        led2=np.tile([0.04, 0.0], (n_cam, 1)),
+        gravity_body=(0.0, 0.0, -GRAVITY),
+    )
+
+    assert np.isnan(estimate.gyro_scale_ratio)
+
+
 def test_scale_is_right_for_an_animal_that_keeps_circling_one_way() -> None:
     """Net turning is motion, not gyro bias."""
     recording = _recording()

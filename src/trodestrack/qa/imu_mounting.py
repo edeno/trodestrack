@@ -278,7 +278,8 @@ def _gyro_scale_ratio(
     residual = np.median(np.abs(np.angle(np.exp(1j * difference))), axis=0)
     best = int(np.argmin(residual))
     typical_turn = np.abs(candidates[best]) * np.median(np.abs(gyro_turn))
-    if residual[best] > _MAX_TURN_RESIDUAL_FRACTION * typical_turn:
+    # Without any turning both sides are zero, and no scale fits better than another.
+    if residual[best] >= _MAX_TURN_RESIDUAL_FRACTION * typical_turn:
         return float("nan")
     return float(candidates[best])
 
