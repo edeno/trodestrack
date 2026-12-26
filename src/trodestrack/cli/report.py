@@ -424,8 +424,8 @@ def _build_qa_inputs_from_run(
     if n_state != state_layout.n:
         raise ValueError(
             f"{means_path.name} has state dimension {n_state}, but layout "
-            f"{state_layout.n}D was selected. Pass a matching --state-mode "
-            "or correct metadata.txt."
+            f"{state_layout.n}D was expected. Correct the 'State mode:' line in "
+            f"{run_dir / 'metadata.txt'}."
         )
 
     flat_covs = np.loadtxt(cov_path)
