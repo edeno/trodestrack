@@ -6,15 +6,17 @@ estimate is. Both filters have to handle either.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
-from trodestrack.models.filter_common import state_yaw
+from trodestrack.models.filter_common import FilterState, state_yaw
 from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 from trodestrack.runtime.offline import rts_smoother, sigma_point_smoother
@@ -279,3 +281,179 @@ def test_single_rejected_heading_costs_no_more_than_a_missing_frame(
         for tracked in (with_outlier, with_gap)
     )
     assert np.all(variance < 1.1 * expected)
+
+
+def _seen(recording: Recording, center: np.ndarray) -> Recording:
+    """The same recording with the rat at another ``center`` ``(n_cam, 2)``."""
+
+    return recording._replace(center=center)
+
+
+def _position_error(tracked: Tracked, recording: Recording) -> np.ndarray:
+    return np.linalg.norm(tracked.position - recording.center, axis=1)
+
+
+@pytest.mark.parametrize("process_noise_vel", [0.005, 0.1])
+@pytest.mark.parametrize("n_bad", [1, 6])
+@pytest.mark.parametrize("speed", [0.8, 1.5, 3.0])
+@pytest.mark.parametrize(
+    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
+)
+def test_reflection_does_not_lose_a_moving_rat(
+    run_filter,
+    run_smoother,
+    config_class,
+    state_mode,
+    speed: float,
+    n_bad: int,
+    process_noise_vel: float,
+) -> None:
+    """The rat keeps moving while the filter waits for a frame it believes."""
+
+    recording = _recording(14.0)
+    recording = _seen(recording, np.outer(recording.t_cam, [speed, 0.0]))
+    frame = np.arange(recording.t_cam.size)
+    reflected = (frame >= 240) & (frame < 240 + n_bad)
+    seen = recording.center + np.where(reflected[:, None], [0.0, 0.8], 0.0)
+    config = dataclasses.replace(
+        _config(config_class, state_mode), process_noise_vel=process_noise_vel
+    )
+
+    tracked = _track(
+        run_filter, run_smoother, config, recording, seen, recording.heading
+    )
+
+    assert np.asarray(tracked.filtered.camera_rejected)[reflected].all()
+    error = _position_error(tracked, recording)
+    missed = speed * (n_bad + 1) / 30.0
+    assert error[60:].max() < missed + 0.02
+    assert error[240 + n_bad + 3 :].max() < 0.02
+
+
+@pytest.mark.parametrize(("speed", "found_within_s"), [(1.5, 2.0), (3.0, 4.5)])
+@pytest.mark.parametrize(
+    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
+)
+def test_faster_dash_than_expected_is_caught_up_with(
+    run_filter,
+    run_smoother,
+    config_class,
+    state_mode,
+    speed: float,
+    found_within_s: float,
+) -> None:
+    """No speed may outrun the doubt about the estimate."""
+
+    recording = _recording(12.0)
+    dash_time = np.clip(recording.t_cam - DASH_START_S, 0.0, None)
+    recording = _seen(recording, np.outer(dash_time, [speed, 0.0]))
+
+    tracked = _track(
+        run_filter,
+        run_smoother,
+        _config(config_class, state_mode),
+        recording,
+        recording.center,
+        recording.heading,
+    )
+
+    assert np.asarray(tracked.filtered.camera_rejected).any()
+    error = _position_error(tracked, recording)
+    assert error[recording.t_cam > DASH_START_S + found_within_s].max() < 0.02
+
+
+@pytest.mark.parametrize(
+    ("run_filter", "config_class"),
+    [
+        pytest.param(extended_kalman_filter, EKFConfig, id="ekf"),
+        pytest.param(unscented_kalman_filter, UKFConfig, id="ukf"),
+    ],
+)
+def test_wrong_accelerometer_bias_does_not_carry_the_estimate_away(
+    run_filter, config_class
+) -> None:
+    """The rat runs one way while the bias pushes the estimate the other way."""
+
+    recording = _recording(20.0)
+    layout = get_layout("2d_full")
+    mean = np.zeros(layout.n)
+    mean[layout.bias_accel_idx[0]] = -0.35
+    variance = np.full(layout.n, 1e-6)
+    run_time = np.clip(recording.t_cam - 1.0, 0.0, None)
+    recording = _seen(recording, np.outer(run_time, [-0.8, 0.0]))
+    half = np.array([0.5 * SPACING, 0.0])
+    hidden = (recording.t_cam > 1.0) & (recording.t_cam < 1.2)
+
+    result = run_filter(
+        _config(config_class, "2d_full"),
+        recording.t_imu,
+        np.zeros((recording.t_imu.size, 3)),
+        recording.t_cam,
+        recording.center - half,
+        recording.center + half,
+        ~hidden,
+        initial_state=FilterState(jnp.asarray(mean), jnp.asarray(np.diag(variance))),
+    )
+
+    rejected = np.asarray(result.camera_rejected)
+    assert rejected.any()
+    assert not rejected[recording.t_cam > 4.0].any()
+    error = np.linalg.norm(
+        np.asarray(result.filtered_means)[:, :2] - recording.center, axis=1
+    )
+    assert error[recording.t_cam > 4.0].max() < 0.05
+
+
+@pytest.mark.parametrize("hidden_s", [0.0, 2.0], ids=["jump", "moved_while_hidden"])
+@pytest.mark.parametrize(
+    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
+)
+def test_rat_is_found_again_where_it_rests(
+    run_filter, run_smoother, config_class, state_mode, hidden_s: float
+) -> None:
+    """Zero-velocity updates must not hold the estimate where the rat was."""
+
+    recording = _recording(16.0)
+    moved = recording.t_cam > 5.0
+    recording = _seen(recording, np.where(moved[:, None], [0.8, 0.0], 0.0))
+    hidden = moved & (recording.t_cam < 5.0 + hidden_s)
+
+    tracked = _track(
+        run_filter,
+        run_smoother,
+        _config(config_class, state_mode),
+        recording,
+        np.where(hidden[:, None], np.nan, recording.center),
+        recording.heading,
+    )
+
+    assert np.asarray(tracked.filtered.camera_rejected).any()
+    error = _position_error(tracked, recording)
+    assert error[recording.t_cam > 5.0 + hidden_s + 1.5].max() < 0.01
+
+
+@pytest.mark.parametrize(
+    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
+)
+def test_estimate_waits_while_the_camera_is_rejected(
+    run_filter, run_smoother, config_class, state_mode
+) -> None:
+    """A rat that stops under a reflection must not be sent on at its old speed."""
+
+    recording = _recording(12.0)
+    run_time = np.clip(recording.t_cam, 5.0, 7.0) - 5.0
+    recording = _seen(recording, np.outer(run_time, [0.5, 0.0]))
+    reflected = (recording.t_cam > 7.0) & (recording.t_cam < 7.4)
+    seen = recording.center + np.where(reflected[:, None], [0.0, 1.0], 0.0)
+
+    tracked = _track(
+        run_filter,
+        run_smoother,
+        _config(config_class, state_mode),
+        recording,
+        seen,
+        recording.heading,
+    )
+
+    assert np.asarray(tracked.filtered.camera_rejected)[reflected].all()
+    assert tracked.position[:, 0].max() < 1.0 + 0.04

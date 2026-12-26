@@ -1906,10 +1906,13 @@ class RejectionRuns(NamedTuple):
         )
 
 
-# How far the state may be off once the gate rejects. The speed is what a
-# rat may have moved at since the estimate was last right. The yaw diffusion
-# (rad²/s) is what the LED heading of real sessions shows over about a second.
+# How far the state may be off once the gate rejects. The speed (standard deviation
+# per axis) is that of a rat that moved unnoticed. The velocity diffusion starts at
+# zero and grows by the given rate (m²/s⁴), so that short reflections stay rejected
+# but no rat outruns the doubt for long. The yaw diffusion (rad²/s) lets the camera
+# correct a reversed heading within about 1.5 s.
 REJECTION_SPEED_MPS = 0.3
+REJECTION_DIFFUSION_GROWTH = 1.0
 REJECTION_YAW_DIFFUSION = 0.7
 
 
@@ -1926,11 +1929,15 @@ def doubt_rejected_state(
     A rejected frame means that either the camera or the estimate is wrong. The
     widened state lets the camera back in if it keeps disagreeing.
 
-    When positions start being rejected, the velocity is replaced by an unknown
-    one. The estimate then stays in place instead of running away, and its
-    position uncertainty grows with time. The yaw is only doubted from the second
-    rejected frame in a row, because the gate rejects a few good headings by
-    design and a doubted yaw takes the next noisy heading at face value.
+    When positions start being rejected, the velocity is set to zero, so that a
+    wrong one does not carry the estimate away. (Modes that integrate the
+    accelerometer still move it.) The velocity's uncertainty covers the speed the
+    rat had, in case that was right, and grows ever faster while the rejections go
+    on, so that no rat outruns it for long.
+
+    The yaw is only doubted from the second rejected frame in a row, because the
+    gate rejects a few good headings by design and a doubted yaw takes the next
+    noisy heading at face value.
 
     Parameters
     ----------
@@ -1943,7 +1950,7 @@ def doubt_rejected_state(
     runs : RejectionRuns
         Runs of rejected frames, this one included.
     dt : Array
-        Time until the next frame (s), over which the yaw may wander.
+        Time until the next frame (s).
 
     Returns
     -------
@@ -1951,15 +1958,17 @@ def doubt_rejected_state(
         State from which to predict the next frame, unchanged if nothing was
         rejected.
     """
-    forgets_velocity = rejection.camera & (runs.camera == 1)
+    starts_doubting = rejection.camera & (runs.camera == 1)
     doubts_yaw = (rejection.camera | rejection.heading) & (runs.any >= 2)
 
-    velocity_idx = jnp.array(layout.vel_idx[:2])
-    is_forgotten = (
-        jnp.zeros(layout.n, dtype=bool).at[velocity_idx].set(forgets_velocity)
+    is_velocity = jnp.zeros(layout.n).at[jnp.array(layout.vel_idx[:2])].set(1.0)
+    old_velocity = jnp.where(starts_doubting, is_velocity * state.mean, 0.0)
+    speed_var = jnp.where(starts_doubting, REJECTION_SPEED_MPS**2, 0.0)
+    velocity_diffusion = REJECTION_DIFFUSION_GROWTH * runs.camera * dt
+    speed_var += jnp.where(rejection.camera, velocity_diffusion * dt, 0.0)
+    velocity_noise = speed_var * jnp.diag(is_velocity) + jnp.outer(
+        old_velocity, old_velocity
     )
-    keep = jnp.where(is_forgotten, 0.0, 1.0)
-    velocity_noise = jnp.diag(jnp.where(is_forgotten, REJECTION_SPEED_MPS**2, 0.0))
 
     yaw_direction = jnp.zeros(layout.n)
     if layout.has_heading_2d:
@@ -1971,8 +1980,8 @@ def doubt_rejected_state(
     yaw_var = jnp.where(doubts_yaw, REJECTION_YAW_DIFFUSION * dt, 0.0)
     yaw_noise = yaw_var * jnp.outer(yaw_direction, yaw_direction)
 
-    mean = keep * state.mean
-    cov = state.cov * jnp.outer(keep, keep) + velocity_noise + yaw_noise
+    mean = state.mean - old_velocity
+    cov = state.cov + velocity_noise + yaw_noise
     return FilterState(mean.astype(state.mean.dtype), cov.astype(state.cov.dtype))
 
 
