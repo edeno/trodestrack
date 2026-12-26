@@ -16,6 +16,7 @@ from jax import Array, jacfwd, lax, tree_util
 from jax.scipy.linalg import cho_factor, cho_solve
 
 from trodestrack.models.quaternion import (
+    body_rotation_to_quaternion,
     integrate_body_gyro,
     normalize_quaternion,
     quaternion_from_rotation_vector,
@@ -1704,7 +1705,7 @@ def build_quaternion_transition_jacobian(
 
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
     gyro_bias_idx = jnp.array(layout.bias_gyro_idx, dtype=jnp.int32)
-    qw, qx, qy, qz = linearization_mean[quat_idx]
+    q_prev = linearization_mean[quat_idx]
 
     # Quaternion blocks. The mean propagation is
     #   q_intermediate = q_prev ⊗ exp(ω_unbiased · dt)
@@ -1712,9 +1713,8 @@ def build_quaternion_transition_jacobian(
     # with ω_unbiased = u_imu[gyro] - bias_gyro_state. The first-order
     # Jacobian of the un-normalized step is
     #   ∂q_intermediate/∂q_prev   = I_4 + 0.5·dt·Ω_R(ω_unbiased)
-    #   ∂q_intermediate/∂bias_gyro = -0.5·dt · M_q(q_prev)
-    # where Ω_R is the right-quaternion-product matrix and M_q is the
-    # left-quaternion-product matrix used in the q ⊗ ω term. The
+    #   ∂q_intermediate/∂bias_gyro = -dt · body_rotation_to_quaternion(q_prev)
+    # where Ω_R is the right-quaternion-product matrix. The
     # post-normalize step composes a unit-sphere projection
     # P = (I - q_pred q_predᵀ) on the left, since q_pred is unit-norm.
     # Without this projection the manual Jacobian disagreed with
@@ -1724,16 +1724,7 @@ def build_quaternion_transition_jacobian(
     q_pred = linearization_pred[quat_idx]
     projector = jnp.eye(4, dtype=dtype) - jnp.outer(q_pred, q_pred)
 
-    quat_gyro_matrix = jnp.array(
-        [
-            [-qx, -qy, -qz],
-            [qw, -qz, qy],
-            [qz, qw, -qx],
-            [-qy, qx, qw],
-        ],
-        dtype=dtype,
-    )
-    bias_gyro_block_unnormalized = -0.5 * dt_arr * quat_gyro_matrix
+    bias_gyro_block_unnormalized = -dt_arr * body_rotation_to_quaternion(q_prev)
     F_x = F_x.at[quat_idx[:, None], gyro_bias_idx[None, :]].set(
         projector @ bias_gyro_block_unnormalized
     )
@@ -2226,8 +2217,16 @@ def initialize_state(
             cov8[4, 4]
         )
     elif layout.has_quaternion_orientation:
-        for idx in layout.heading_idx:
-            cov = cov.at[idx, idx].set(cov8[4, 4])
+        # The head is roughly level, but its tilt is unknown until gravity shows it.
+        tilt_var = 0.35**2
+        angle_cov = jnp.diag(jnp.array([tilt_var, tilt_var, cov8[4, 4]]))
+        to_quat = body_rotation_to_quaternion(quat)
+        # The length of the quaternion is known, but a zero variance for it would
+        # make the covariance singular.
+        length_cov = 0.25 * tilt_var * jnp.outer(quat, quat)
+        cov = cov.at[jnp.ix_(quat_idx, quat_idx)].set(
+            to_quat @ angle_cov @ to_quat.T + length_cov
+        )
 
     # Bias variances if present
     for idx in layout.bias_gyro_idx:

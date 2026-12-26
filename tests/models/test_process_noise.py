@@ -3,6 +3,13 @@ import numpy as np
 import pytest
 
 from trodestrack.models.ekf import EKFConfig
+from trodestrack.models.filter_common import initialize_state
+from trodestrack.models.process_noise import assemble_Q
+from trodestrack.models.quaternion import (
+    quaternion_from_rotation_vector,
+    quaternion_multiply,
+)
+from trodestrack.models.state_layout import get_layout
 
 
 def reference_Q(
@@ -497,3 +504,50 @@ def test_assemble_Q_rotation_invariant_for_diagonal_process_terms() -> None:
 
     assert jnp.allclose(Q0, Q_pi4, atol=1e-8)
     assert jnp.allclose(Q0, Q_pi, atol=1e-8)
+
+
+def _angle_variances(quat_cov: jnp.ndarray, quat: jnp.ndarray) -> np.ndarray:
+    """Variance of small rotations about x, y, z of the world, ``(3,)``."""
+    to_angle = []
+    for axis in np.eye(3):
+        tangent = quaternion_multiply(jnp.array([0.0, *axis]), quat)
+        to_angle.append(2.0 * np.asarray(tangent))
+    jacobian = np.stack(to_angle)
+    return np.diag(jacobian @ np.asarray(quat_cov) @ jacobian.T)
+
+
+@pytest.mark.parametrize(
+    "state_mode", ["2d_cam_6dof_imu_orientation", "3d_cam_6dof_imu"]
+)
+@pytest.mark.parametrize("yaw", [0.0, 1.0, np.pi])
+def test_quaternion_noise_equals_the_configured_angle_noise(
+    state_mode: str, yaw: float
+) -> None:
+    """Both heading settings mean the same in quaternion and scalar-heading modes."""
+    config = EKFConfig(
+        state_mode=state_mode, process_noise_heading=2e-3, imu_gyro_noise_density=0.1
+    )
+    layout = get_layout(state_mode)
+    quat = quaternion_from_rotation_vector(jnp.array([0.0, 0.0, yaw]))
+    idx = np.array(layout.heading_idx)
+    dt = 0.01
+
+    Q = assemble_Q(
+        config, yaw, dt, layout.n, has_vision=True, orientation_quaternion=quat
+    )
+
+    np.testing.assert_allclose(
+        _angle_variances(Q[np.ix_(idx, idx)], quat), (2e-3 + 0.1**2) * dt, rtol=1e-3
+    )
+
+
+@pytest.mark.parametrize("heading", [0.0, 2.0, np.pi])
+def test_quaternion_start_is_as_uncertain_as_scalar_heading(heading: float) -> None:
+    layout = get_layout("2d_cam_6dof_imu_orientation")
+    half = 0.02 * jnp.array([[np.cos(heading), np.sin(heading)]])
+    state = initialize_state(-half, half, jnp.ones(1, dtype=bool), layout=layout)
+
+    idx = np.array(layout.heading_idx)
+    roll_pitch_yaw = _angle_variances(state.cov[np.ix_(idx, idx)], state.mean[idx])
+    np.testing.assert_allclose(roll_pitch_yaw[2], (np.pi / 4) ** 2, rtol=1e-3)
+    np.testing.assert_allclose(roll_pitch_yaw[:2], 0.35**2, rtol=1e-3)

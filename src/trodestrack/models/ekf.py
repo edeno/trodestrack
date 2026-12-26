@@ -1520,8 +1520,10 @@ def _initialize_3d_state(
         cov = cov.at[idx, idx].set(pos_var)
     for idx in layout.vel_idx:
         cov = cov.at[idx, idx].set(vel_var)
+    # Half of an angle's deviation, for each quaternion component
+    angle_std = 0.5 if counts[frame_idx] >= 2 else np.pi / 2
     for idx in layout.heading_idx:
-        cov = cov.at[idx, idx].set(0.5**2)
+        cov = cov.at[idx, idx].set((0.5 * angle_std) ** 2)
     for idx in layout.bias_gyro_idx:
         cov = cov.at[idx, idx].set(0.05**2)
     for idx in layout.bias_accel_idx:
