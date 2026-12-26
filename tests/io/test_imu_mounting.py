@@ -579,6 +579,32 @@ def test_headstage_on_its_side_is_refused_until_the_suggested_rotation_is_set(
     assert _calibration_error(corrected) is None
 
 
+@pytest.mark.parametrize("state_mode", ["2d_full", "2d_cam_3d_imu"])
+def test_modes_with_one_gyro_axis_refuse_a_tilted_sensor(
+    tmp_path: Path, state_mode: str
+) -> None:
+    """A single gyro axis misses part of each turn if the sensor is tilted."""
+    recording = _recording()
+
+    def error(tilt_deg: float, mode: str = state_mode, **imu: object) -> str | None:
+        config = _write_session(
+            tmp_path, recording, _rotation("x", tilt_deg), imu=imu, state_mode=mode
+        )
+        return _calibration_error(config)
+
+    refusal = error(20.0)
+    assert refusal is not None
+    assert "2d_cam_6dof_imu_orientation" in refusal
+    _, setting, value = refusal.partition("imu.sensor_to_body_rotation: ")
+    assert setting
+    suggested = yaml.safe_load(value.splitlines()[0])
+
+    assert error(20.0, sensor_to_body_rotation=suggested) is None
+    assert error(20.0, calibration_max_tilt_deg=30.0) is None
+    assert error(20.0, mode="2d_cam_6dof_imu_orientation") is None
+    assert error(10.0) is None
+
+
 def test_report_gives_the_rotation_even_when_the_run_is_accepted(
     tmp_path: Path,
 ) -> None:

@@ -864,8 +864,7 @@ def _validate_calibration_for_fusion(
         raise ValueError(
             "stationary accelerometer gravity has a large horizontal component "
             f"({horizontal_gravity:.3f} m/s^2); accelerometer-driven translation "
-            "requires a calibrated headstage orientation. Use "
-            "state_mode: 2d_cam_6dof_imu_orientation with "
+            "requires a calibrated headstage orientation. Set "
             "enable_experimental_accel_translation: false, use "
             "state_mode: vision_only, or set imu.sensor_to_body_rotation to the "
             "value in imu_calibration_report.txt. If that value is already set, "
@@ -922,10 +921,21 @@ def _validate_mounting_for_fusion(
             f"  imu.gyro_scale_dps_per_lsb: {suggested:.3g}"
         )
 
-    if mounting.tilt_deg > imu.calibration_max_tilt_deg:
+    knows_tilt = get_layout(config.filter.state_mode).has_quaternion_orientation
+    max_tilt = imu.calibration_max_tilt_deg
+    if max_tilt is None:
+        max_tilt = 60.0 if knows_tilt else 15.0
+    if mounting.tilt_deg > max_tilt:
+        reason = (
+            ""
+            if knows_tilt
+            else f" {config.filter.state_mode} uses one gyro axis, which then misses "
+            "part of each turn. Use state_mode: 2d_cam_6dof_imu_orientation, or "
+            "correct the mounting."
+        )
         raise ValueError(
             f"the IMU is mounted {mounting.tilt_deg:.0f} degrees away from "
-            f"upright.\n{_rotation_advice(mounting, config)}"
+            f"upright.{reason}\n{_rotation_advice(mounting, config)}"
         )
     if not _uses_accel_translation(config):
         return
@@ -936,8 +946,7 @@ def _validate_mounting_for_fusion(
             "camera and IMU accelerations are weakly related "
             f"(correlation={mounting.forward_correlation:.3f}, "
             f"min={min_correlation}), so the sensor's forward axis cannot be "
-            "checked. Set enable_experimental_accel_translation: false with "
-            "state_mode: 2d_cam_6dof_imu_orientation, or use "
+            "checked. Set enable_experimental_accel_translation: false, or use "
             "state_mode: vision_only."
         )
     max_offset = imu.calibration_max_forward_offset_deg_for_translation

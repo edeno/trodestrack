@@ -141,7 +141,10 @@ class IMUConfig(BaseModel):
     # Largest accepted delay between gyro and LED turns. Estimates for recorded
     # sessions vary by up to 0.05 s; at 0.1 s the heading error is several times larger.
     calibration_max_lag_s: float = Field(default=0.1, gt=0.0)
-    calibration_max_tilt_deg: float = Field(default=60.0, gt=0.0, le=180.0)
+    # Largest accepted tilt of the sensor. By default 60 degrees if the state mode
+    # keeps track of the tilt, and 15 if not: the gyro axis then misses 1 - cos(tilt)
+    # of each turn, about 3% at 15 degrees.
+    calibration_max_tilt_deg: float | None = Field(default=None, gt=0.0, le=180.0)
     calibration_max_forward_offset_deg_for_translation: float = Field(
         default=20.0, gt=0.0, le=180.0
     )
