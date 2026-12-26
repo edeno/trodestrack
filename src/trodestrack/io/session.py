@@ -87,6 +87,8 @@ class PreparedSession:
     gyro_z_for_led_identity: np.ndarray | None = None
     U_imu_for_calibration: np.ndarray | None = None
     events: EventChannel | None = None
+    # Input-file time that became zero in ``t_imu`` and ``t_cam``
+    time_origin_s: float = 0.0
 
     @property
     def source_format(self) -> str:
@@ -397,6 +399,7 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
             "effective_imu_rate_hz": float(1.0 / np.median(np.diff(t_imu))),
             "camera_rate_hz": float(1.0 / np.median(np.diff(t_cam))),
             "led_distance_m": float(led_distance),
+            "time_origin_s": t_start,
         }
     }
     if U_full is None and config.imu.run_calibration:
@@ -415,6 +418,7 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
         config=config,
         gyro_z_for_led_identity=None if U_full is None else U_full[:, 2],
         U_imu_for_calibration=U_full,
+        time_origin_s=t_start,
     )
 
 
@@ -495,7 +499,7 @@ def _attach_ttl_events(session: PreparedSession) -> PreparedSession:
 
     t_evt, source_id, edge = load_ttl_events(cfg.events_file)
     indices, delays, ttl_diagnostics = per_frame_event_indices(
-        t_evt,
+        t_evt - session.time_origin_s,
         source_id,
         edge,
         session.t_cam,
