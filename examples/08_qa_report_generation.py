@@ -50,7 +50,8 @@ heading_est = heading_true + np.random.randn(N) * heading_noise_std
 nees = np.random.chisquare(df=8, size=N) * 1.2  # Slightly overconfident filter
 
 # Generate synthetic NIS values (chi-squared with df=4 for dual-LED measurements)
-nis = np.random.chisquare(df=4, size=int(N * 0.8))  # Some measurements dropped
+nis = np.random.chisquare(df=4, size=N)
+nis[np.random.random(N) < 0.2] = np.nan  # Some measurements dropped
 
 # Filter configuration
 config = {
