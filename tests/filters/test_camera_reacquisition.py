@@ -16,7 +16,12 @@ import numpy as np
 import pytest
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
-from trodestrack.models.filter_common import FilterState, state_yaw
+from trodestrack.models.filter_common import (
+    FilterState,
+    FrameRejection,
+    RejectionRuns,
+    state_yaw,
+)
 from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 from trodestrack.runtime.offline import rts_smoother, sigma_point_smoother
@@ -526,3 +531,24 @@ def test_gravity_of_a_tilted_head_does_not_carry_the_estimate_away(
     assert np.asarray(result.camera_rejected)[reflected].all()
     position = np.asarray(result.filtered_means)[:, :2]
     assert np.linalg.norm(position, axis=1).max() < 0.3
+
+
+def test_only_frames_that_judge_the_estimate_change_the_runs() -> None:
+    """A pair that is too wide shows a fault of the camera, not of the estimate."""
+
+    accepted = FrameRejection.none()
+    yes = jnp.asarray(True)
+    runs = RejectionRuns(camera=jnp.asarray(3), heading=jnp.asarray(2))
+
+    def after(rejection: FrameRejection, **frame: bool) -> tuple[int, int]:
+        seen = {"has_led": yes, "has_heading": yes}
+        seen |= {name: jnp.asarray(value) for name, value in frame.items()}
+        new = runs.after(rejection, **seen)
+        return int(new.camera), int(new.heading)
+
+    assert after(accepted) == (0, 0)
+    assert after(accepted, has_heading=False) == (0, 2)
+    assert after(accepted, has_led=False, has_heading=False) == (3, 2)
+    assert after(accepted._replace(spacing=yes), has_heading=False) == (3, 2)
+    assert after(accepted._replace(camera=yes)) == (4, 2)
+    assert after(accepted._replace(heading=yes)) == (0, 3)
