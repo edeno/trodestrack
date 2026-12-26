@@ -5,12 +5,15 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from trodestrack.models.ekf import (
     EKFConfig,
     extended_kalman_filter,
+    extended_kalman_filter_3d,
 )
 from trodestrack.models.filter_common import initialize_state
+from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 
 LED_DISTANCE = 0.04
@@ -62,3 +65,30 @@ def test_first_frame_is_used_once(run_filter, config) -> None:
     variance = np.diag(np.asarray(result.filtered_covariances[0]))[:2]
     expected = settings.measurement_noise_pos / 2
     np.testing.assert_allclose(variance, expected, rtol=0.05)
+
+
+@pytest.mark.parametrize("yaw_deg", [0.0, 90.0, 180.0, -120.0])
+@pytest.mark.parametrize("n_leds", [2, 3])
+def test_3d_filter_starts_from_the_observed_orientation(
+    yaw_deg: float, n_leds: int
+) -> None:
+    """An animal that faces away from +x must not start half a turn off."""
+    offsets = np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.02, 0.02]])
+    offsets = offsets[:n_leds]
+    truth = Rotation.from_euler("z", yaw_deg, degrees=True)
+    rng = np.random.default_rng(1)
+    t_cam = np.arange(60) / 30.0
+    t_imu = np.arange(400) / 200.0
+    leds = truth.apply(offsets) + np.array([0.5, 0.4, 0.1])
+    leds = leds[None] + rng.normal(scale=0.002, size=(t_cam.size, n_leds, 3))
+    U_imu = np.zeros((t_imu.size, 6))
+    U_imu[:, 5] = 9.80665
+
+    result = extended_kalman_filter_3d(
+        EKFConfig(state_mode="3d_cam_6dof_imu"), t_imu, U_imu, t_cam, leds, offsets
+    )
+
+    quat_idx = list(get_layout("3d_cam_6dof_imu").heading_idx)
+    quats = np.asarray(result.filtered_means)[:, quat_idx]
+    error = Rotation.from_quat(quats, scalar_first=True) * truth.inv()
+    assert np.rad2deg(np.max(error.magnitude())) < 15.0

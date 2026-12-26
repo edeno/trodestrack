@@ -48,6 +48,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import jacfwd, lax, tree_util
+from scipy.spatial.transform import Rotation
 
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
@@ -1413,6 +1414,31 @@ _extended_kalman_filter_3d_jit = jax.jit(
 )
 
 
+def _orientation_from_leds(leds_world: np.ndarray, leds_body: np.ndarray) -> Rotation:
+    """Body-to-world rotation that best explains one frame of LEDs.
+
+    Parameters
+    ----------
+    leds_world, leds_body : np.ndarray
+        Matching LED positions ``(n_leds, 3)`` relative to their centroid (m).
+
+    Returns
+    -------
+    Rotation
+        Best rotation. LEDs on one line do not show the turn about that line; it is
+        then chosen to keep the body as level as possible.
+    """
+    spread = np.sum(leds_body**2)
+    if spread == 0.0:
+        return Rotation.identity()
+    up = np.array([[0.0, 0.0, 1.0]])
+    weights = np.append(np.full(len(leds_body), 1.0 / spread), 1e-3)
+    rotation, _ = Rotation.align_vectors(
+        np.vstack([leds_world, up]), np.vstack([leds_body, up]), weights=weights
+    )
+    return rotation
+
+
 def _initialize_3d_state(
     Z_cam_leds: jnp.ndarray,
     led_offsets_body: jnp.ndarray,
@@ -1420,19 +1446,23 @@ def _initialize_3d_state(
     layout: StateLayout,
     mask_cam_leds: jnp.ndarray | None,
 ) -> EKFState:
-    """Initialize a 3D quaternion state from the first usable camera frame."""
+    """Initialize a 3D quaternion state from the first usable camera frame.
+
+    The first frame with two or more LEDs also sets the orientation. Without one the
+    orientation starts at identity.
+    """
     valid_leds = jnp.isfinite(Z_cam_leds).all(axis=2)
     if mask_cam_leds is not None:
         valid_leds = valid_leds & mask_cam_leds
 
-    counts = jnp.sum(valid_leds, axis=1)
-    frame_idx = int(np.argmax(np.asarray(counts > 0)))
-    has_valid = bool(np.asarray(counts[frame_idx] > 0))
+    counts = np.asarray(jnp.sum(valid_leds, axis=1))
+    frame_idx = int(np.argmax(np.minimum(counts, 2)))
+    has_valid = bool(counts[frame_idx] > 0)
 
     mean = jnp.zeros(layout.n)
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
     pos_idx = jnp.array(layout.pos_idx, dtype=jnp.int32)
-    mean = mean.at[quat_idx].set(jnp.array([1.0, 0.0, 0.0, 0.0]))
+    orientation = Rotation.identity()
 
     if has_valid:
         frame_valid = valid_leds[frame_idx]
@@ -1451,7 +1481,15 @@ def _initialize_3d_state(
             )
             / denom
         )
-        mean = mean.at[pos_idx].set(centroid_world - centroid_body)
+        if counts[frame_idx] >= 2:
+            orientation = _orientation_from_leds(
+                np.asarray(Z_cam_leds[frame_idx] - centroid_world)[frame_valid],
+                np.asarray(led_offsets_body - centroid_body)[frame_valid],
+            )
+        mean = mean.at[pos_idx].set(
+            centroid_world - jnp.asarray(orientation.apply(np.asarray(centroid_body)))
+        )
+    mean = mean.at[quat_idx].set(jnp.asarray(orientation.as_quat(scalar_first=True)))
 
     # Position / velocity prior tightness depends on whether we actually
     # observed an LED in this frame. With ``has_valid`` the centroid is a
