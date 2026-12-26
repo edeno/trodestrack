@@ -880,22 +880,18 @@ def simulate_rat_imu(config: RatIMUSimConfig | None = None, seed: int = 0) -> Si
         vx_new = vx + ax_world * dt_imu
         vy_new = vy + ay_world * dt_imu
 
-        # Smooth speed saturation (differentiable for JAX compatibility)
-        # Uses tanh-based saturation: v_sat = v_max * tanh(v / v_max)
+        # Limit the speed. Below the limit this does nothing, so it does not act as
+        # extra drag that depends on the sample rate.
         speed = np.hypot(vx_new, vy_new)
-        if speed > 1e-6:  # Avoid division by zero
-            # Saturation factor: tanh(speed / speed_clip) ≈ 1 for speed << speed_clip
-            #                                              ≈ speed_clip/speed for speed >> speed_clip
-            sat_factor = np.tanh(speed / config.speed_clip) / (
-                speed / config.speed_clip
-            )
-            vx_new *= sat_factor
-            vy_new *= sat_factor
+        if speed > config.speed_clip:
+            vx_new *= config.speed_clip / speed
+            vy_new *= config.speed_clip / speed
 
         # Position update with trapezoidal velocity (2nd order accurate)
-        # p_new = p + 0.5 * (v_old + v_new) * dt = p + v_old * dt + 0.5 * a * dt²
-        px = px + vx * dt_imu + 0.5 * ax_world * dt_imu**2
-        py = py + vy * dt_imu + 0.5 * ay_world * dt_imu**2
+        # p_new = p + 0.5 * (v_old + v_new) * dt
+        vx_old, vy_old = vx, vy
+        px = px + 0.5 * (vx_old + vx_new) * dt_imu
+        py = py + 0.5 * (vy_old + vy_new) * dt_imu
         theta = wrap_angle(theta + yaw_rate * dt_imu)
 
         # Update velocity
@@ -946,6 +942,11 @@ def simulate_rat_imu(config: RatIMUSimConfig | None = None, seed: int = 0) -> Si
             py = period_y - r if r > config.arena_h else r
             vy = 0.0
 
+        # The accelerometer feels every change of velocity over the step, including
+        # the speed limit and the push of a wall.
+        ax_world = (vx - vx_old) / dt_imu
+        ay_world = (vy - vy_old) / dt_imu
+
         # Save truth
         x = np.array([px, py, vx, vy, theta])
         X_truth[t] = x
@@ -970,17 +971,15 @@ def simulate_rat_imu(config: RatIMUSimConfig | None = None, seed: int = 0) -> Si
         accel_body_truth[t] = [ax_body, ay_body]
 
         # Accelerometer measures SPECIFIC FORCE = a_body - g_body
-        # Gravity in tilted IMU frame rotated by current yaw
-        g_body_x = c * g_imu_x + s * g_imu_y
-        g_body_y = -s * g_imu_x + c * g_imu_y
-
-        specific_force_x = ax_body - g_body_x
-        specific_force_y = ay_body - g_body_y
+        # The tilt belongs to the sensor, so its share of gravity does not change
+        # with yaw.
+        specific_force_x = ax_body - g_imu_x
+        specific_force_y = ay_body - g_imu_y
 
         # Stash the noiseless specific force so diagnostic overlays can
         # compare measured U_imu (noisy specific force) against the
         # quantity it actually represents. ``accel_body_truth`` is the
-        # *inertial* acceleration and differs by the rotated gravity
+        # *inertial* acceleration and differs by the tilted gravity
         # term — using it as an overlay misreads the IMU panel as
         # showing a tilt-induced bias.
         specific_force_truth[t] = [specific_force_x, specific_force_y]

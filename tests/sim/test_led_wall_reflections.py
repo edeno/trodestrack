@@ -60,21 +60,22 @@ class TestLEDReflectionGeometry:
         Z1 = sim["Z_cam_led1"]
         truth_x = np.interp(sim["t_cam_exp"], sim["t_imu"], sim["X_truth"][:, 0])
 
-        # Frames near left wall
-        near_wall = truth_x < 0.3
+        # Frames near the left wall and not closer to another one
+        truth_y = np.interp(sim["t_cam_exp"], sim["t_imu"], sim["X_truth"][:, 1])
+        to_other_walls = np.min([1.0 - truth_x, truth_y, 1.0 - truth_y], axis=0)
+        near_wall = (truth_x < 0.3) & (truth_x < to_other_walls - 0.05)
         reflected_frames = sim["led_reflection_applied"]  # Should exist
 
         # At least some frames should have reflections
         assert np.sum(reflected_frames) > 0, "Expected reflections to occur near wall"
 
-        # Reflected LEDs should be mirrored across wall (x → -x)
-        # Non-reflected: LED_x ≈ truth_x ± offset
-        # Reflected: LED_x ≈ -(truth_x ± offset)
-        reflected_idx = np.where(reflected_frames & near_wall)[0]
-        if len(reflected_idx) > 0:
-            # Check that reflected x-coordinates are negative (mirrored)
-            reflected_x_led1 = Z1[reflected_idx, 0]
-            assert np.all(reflected_x_led1 < 0), "Reflected LED1 should have negative x"
+        # Reflected LEDs are mirrored across the wall (x → -x). An LED that sticks
+        # out past the wall line is mirrored back inside.
+        reflected = reflected_frames & near_wall
+        assert np.any(reflected)
+        np.testing.assert_allclose(
+            Z1[reflected], sim["led1_truth_cam"][reflected] * [-1.0, 1.0], atol=1e-9
+        )
 
     def test_reflection_probability_controls_frequency(self):
         """Higher reflection probability should cause more reflections."""
