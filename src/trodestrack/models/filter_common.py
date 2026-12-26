@@ -2090,6 +2090,40 @@ def apply_lifted_inverse(
     return lax.select(both_leds, x4_full, x4_lifted)
 
 
+def initial_covariance(
+    layout: StateLayout, *, pos_var: float, orientation_cov: jnp.ndarray | float
+) -> jnp.ndarray:
+    """Covariance of a starting state whose velocity is unknown.
+
+    Parameters
+    ----------
+    layout : StateLayout
+        State index mapping.
+    pos_var : float
+        Variance of each position coordinate (m²).
+    orientation_cov : jnp.ndarray | float
+        Variance of a scalar heading, or covariance ``(4, 4)`` of a quaternion.
+
+    Returns
+    -------
+    jnp.ndarray
+        Covariance ``(n, n)``.
+    """
+    # 1 m/s std covers any reasonable speed, which one frame does not show; with
+    # less, the outlier check would reject an animal that is already running.
+    cov = jnp.eye(layout.n)
+    for indices, variance in (
+        (layout.pos_idx, pos_var),
+        (layout.vel_idx, 1.0**2),
+        (layout.bias_gyro_idx, 0.05**2),
+        (layout.bias_accel_idx, 0.1**2),
+    ):
+        for idx in indices:
+            cov = cov.at[idx, idx].set(variance)
+    h = jnp.atleast_1d(jnp.array(layout.heading_idx))
+    return cov.at[jnp.ix_(h, h)].set(orientation_cov)
+
+
 def initialize_state(
     led1_obs: jnp.ndarray,
     led2_obs: jnp.ndarray,
@@ -2172,22 +2206,8 @@ def initialize_state(
     heading_from_leds = jnp.arctan2(led_vec[1], led_vec[0])
     heading_init = jnp.where(led1_valid & led2_valid, heading_from_leds, 0.0)
 
-    # Build 8D default mean/cov, then adapt to layout based on desired state_mode
     heading_std = jnp.where(
         starts_visible & led1_valid & led2_valid, jnp.pi / 4, jnp.pi / 2
-    )
-
-    mean8 = jnp.array(
-        [
-            pos_init[0],
-            pos_init[1],
-            0.0,
-            0.0,
-            heading_init,
-            0.0,
-            0.0,
-            0.0,
-        ]
     )
 
     # Without an LED in the first frame the position there is a guess, so it needs a
@@ -2195,81 +2215,32 @@ def initialize_state(
     # The first frame is used again as the first update, so the prior around it must
     # be wide compared with LED noise. It also has to cover the offset of a single
     # LED from the center.
-    pos_var_valid = 0.1**2
-    pos_var_uninformative = 10.0**2  # ~10 m std covers any reasonable arena
-    pos_var = jnp.where(starts_visible, pos_var_valid, pos_var_uninformative)
-    # The velocity starts unknown, and the filter learns it from the frames that
-    # follow. 1 m/s std covers any reasonable speed; with less, the outlier check
-    # would reject an animal that is already running in the first frame.
-    vel_var = 1.0**2
+    pos_var = 0.1**2 if starts_visible else 10.0**2
 
-    cov8 = jnp.diag(
-        jnp.array(
-            [
-                pos_var,
-                pos_var,
-                vel_var,
-                vel_var,
-                heading_std**2,
-                0.05**2,
-                0.1**2,
-                0.1**2,
-            ]
-        )
-    )
-
-    # Determine layout (defaults to 2D full if not provided)
     layout = get_layout("2d_full") if layout is None else layout
-    n = layout.n
-    mean = jnp.zeros(n)
-    cov = jnp.eye(n) * 1.0
-
-    # Map 2D pos/vel/orientation
-    mean = mean.at[layout.pos_idx[0]].set(mean8[0])
-    mean = mean.at[layout.pos_idx[1]].set(mean8[1])
-    mean = mean.at[layout.vel_idx[0]].set(mean8[2])
-    mean = mean.at[layout.vel_idx[1]].set(mean8[3])
+    mean = jnp.zeros(layout.n)
+    mean = mean.at[jnp.array(layout.pos_idx[:2])].set(pos_init)
     if layout.has_heading_2d:
-        mean = mean.at[get_heading_index(layout)].set(mean8[4])
+        mean = mean.at[get_heading_index(layout)].set(heading_init)
+        orientation_cov = heading_std**2
     elif layout.has_quaternion_orientation:
         quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
-        quat = quaternion_from_rotation_vector(jnp.array([0.0, 0.0, mean8[4]]))
+        quat = quaternion_from_rotation_vector(jnp.array([0.0, 0.0, heading_init]))
         mean = mean.at[quat_idx].set(quat)
+        # The head is roughly level, but its tilt is unknown until gravity shows it.
+        tilt_var = 0.35**2
+        angle_cov = jnp.diag(jnp.array([tilt_var, tilt_var, heading_std**2]))
+        to_quat = body_rotation_to_quaternion(quat)
+        # The length of the quaternion is known, but a zero variance for it would
+        # make the covariance singular.
+        length_cov = 0.25 * tilt_var * jnp.outer(quat, quat)
+        orientation_cov = to_quat @ angle_cov @ to_quat.T + length_cov
     else:
         raise NotImplementedError(
             "initialize_state supports scalar-heading and quaternion layouts only."
         )
 
-    cov = cov.at[layout.pos_idx[0], layout.pos_idx[0]].set(cov8[0, 0])
-    cov = cov.at[layout.pos_idx[1], layout.pos_idx[1]].set(cov8[1, 1])
-    cov = cov.at[layout.vel_idx[0], layout.vel_idx[0]].set(cov8[2, 2])
-    cov = cov.at[layout.vel_idx[1], layout.vel_idx[1]].set(cov8[3, 3])
-    if layout.has_heading_2d:
-        cov = cov.at[get_heading_index(layout), get_heading_index(layout)].set(
-            cov8[4, 4]
-        )
-    elif layout.has_quaternion_orientation:
-        # The head is roughly level, but its tilt is unknown until gravity shows it.
-        tilt_var = 0.35**2
-        angle_cov = jnp.diag(jnp.array([tilt_var, tilt_var, cov8[4, 4]]))
-        to_quat = body_rotation_to_quaternion(quat)
-        # The length of the quaternion is known, but a zero variance for it would
-        # make the covariance singular.
-        length_cov = 0.25 * tilt_var * jnp.outer(quat, quat)
-        cov = cov.at[jnp.ix_(quat_idx, quat_idx)].set(
-            to_quat @ angle_cov @ to_quat.T + length_cov
-        )
-
-    # Bias variances if present
-    for idx in layout.bias_gyro_idx:
-        cov = cov.at[idx, idx].set(cov8[5, 5])
-    if len(layout.bias_accel_idx) >= 1:
-        cov = cov.at[layout.bias_accel_idx[0], layout.bias_accel_idx[0]].set(cov8[6, 6])
-    if len(layout.bias_accel_idx) >= 2:
-        cov = cov.at[layout.bias_accel_idx[1], layout.bias_accel_idx[1]].set(cov8[7, 7])
-    if len(layout.bias_accel_idx) >= 3:
-        cov = cov.at[layout.bias_accel_idx[2], layout.bias_accel_idx[2]].set(cov8[7, 7])
-
+    cov = initial_covariance(layout, pos_var=pos_var, orientation_cov=orientation_cov)
     return FilterState(mean=mean, cov=cov)
 
 

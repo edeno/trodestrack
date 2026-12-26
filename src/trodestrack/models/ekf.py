@@ -65,6 +65,7 @@ from trodestrack.models.filter_common import (
     estimate_led_spacing,
     gaussian_log_likelihood_masked,
     imu_stationary_zupt_gate,
+    initial_covariance,
     initialize_state,
     joseph_update,
     led_center_transform,
@@ -1399,7 +1400,7 @@ def _orientation_from_leds(leds_world: np.ndarray, leds_body: np.ndarray) -> Rot
     Parameters
     ----------
     leds_world, leds_body : np.ndarray
-        Matching LED positions ``(n_leds, 3)`` relative to their centroid (m).
+        Matching LED positions ``(n_leds, 3)`` in meters.
 
     Returns
     -------
@@ -1407,6 +1408,8 @@ def _orientation_from_leds(leds_world: np.ndarray, leds_body: np.ndarray) -> Rot
         Best rotation. LEDs on one line do not show the turn about that line; it is
         then chosen to keep the body as level as possible.
     """
+    leds_world = leds_world - leds_world.mean(axis=0)
+    leds_body = leds_body - leds_body.mean(axis=0)
     spread = np.sum(leds_body**2)
     if spread == 0.0:
         return Rotation.identity()
@@ -1416,10 +1419,6 @@ def _orientation_from_leds(leds_world: np.ndarray, leds_body: np.ndarray) -> Rot
         np.vstack([leds_world, up]), np.vstack([leds_body, up]), weights=weights
     )
     return rotation
-
-
-def _centered(points: np.ndarray) -> np.ndarray:
-    return points - points.mean(axis=0)
 
 
 def _initialize_3d_state(
@@ -1451,8 +1450,8 @@ def _initialize_3d_state(
     if counts[orientation_frame] >= 2:
         valid = np.asarray(valid_leds[orientation_frame])
         orientation = _orientation_from_leds(
-            _centered(np.asarray(Z_cam_leds[orientation_frame])[valid]),
-            _centered(np.asarray(led_offsets_body)[valid]),
+            np.asarray(Z_cam_leds[orientation_frame])[valid],
+            np.asarray(led_offsets_body)[valid],
         )
     if counts[position_frame] >= 1:
         valid = np.asarray(valid_leds[position_frame])
@@ -1466,23 +1465,12 @@ def _initialize_3d_state(
 
     # Seen only later, the animal may have been anywhere in the first frame. Claiming
     # otherwise makes the filter hold on to the guess and reject correct LEDs.
-    starts_visible = counts[0] >= 1
-    pos_var = 0.05**2 if starts_visible else 10.0**2
-    vel_var = 1.0**2  # covers any reasonable speed, which one frame does not show
-
-    cov = jnp.eye(layout.n) * 1.0
-    for idx in layout.pos_idx:
-        cov = cov.at[idx, idx].set(pos_var)
-    for idx in layout.vel_idx:
-        cov = cov.at[idx, idx].set(vel_var)
+    pos_var = 0.05**2 if counts[0] >= 1 else 10.0**2
     # Half of an angle's deviation, for each quaternion component
     angle_std = 0.5 if counts[0] >= 2 else np.pi / 2
-    for idx in layout.heading_idx:
-        cov = cov.at[idx, idx].set((0.5 * angle_std) ** 2)
-    for idx in layout.bias_gyro_idx:
-        cov = cov.at[idx, idx].set(0.05**2)
-    for idx in layout.bias_accel_idx:
-        cov = cov.at[idx, idx].set(0.1**2)
+    cov = initial_covariance(
+        layout, pos_var=pos_var, orientation_cov=(0.5 * angle_std) ** 2 * jnp.eye(4)
+    )
     return EKFState(mean=mean, cov=cov)
 
 
