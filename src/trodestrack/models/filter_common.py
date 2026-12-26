@@ -1865,19 +1865,23 @@ class FrameRejection(NamedTuple):
     heading : jnp.ndarray
         The heading alone, while the LED center was accepted.
     spacing : jnp.ndarray
-        The whole frame, because the LEDs are further apart than they can be.
-        That is the camera's fault and says nothing about the estimate.
+        The whole frame, because the LEDs are further apart than they can be and
+        the estimate does not show which one is wrong. That is the camera's fault
+        and says nothing about the estimate.
+    leds : jnp.ndarray
+        One LED ``(2,)``, while the other one was used.
     """
 
     camera: jnp.ndarray
     heading: jnp.ndarray
     spacing: jnp.ndarray
+    leds: jnp.ndarray
 
     @classmethod
     def none(cls) -> FrameRejection:
         """Return the rejection of a frame from which nothing was rejected."""
         no = jnp.asarray(False)
-        return cls(no, no, no)
+        return cls(no, no, no, jnp.zeros(2, dtype=bool))
 
 
 class RejectionRuns(NamedTuple):

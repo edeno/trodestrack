@@ -280,25 +280,54 @@ def test_gate_thresholds_match_the_chi2_distribution(
 
 
 @all_filters
+@pytest.mark.parametrize("bad_led", [0, 1], ids=["rear", "front"])
 @pytest.mark.parametrize("shift_m", [(0.06, 0.0), (0.0, 0.08), (0.15, 0.0)])
-def test_reflection_of_one_led_does_not_move_the_rat(
-    run_filter, config_class, state_mode, shift_m: tuple[float, float]
+def test_reflection_of_one_led_leaves_the_other_in_use(
+    run_filter, config_class, state_mode, shift_m: tuple[float, float], bad_led: int
 ) -> None:
-    """LEDs further apart than they can be mean that one of them is not an LED."""
+    """LEDs further apart than they can be mean that one of them is not an LED.
 
-    led1, led2 = _leds(np.zeros((90, 2)), np.zeros(90))
-    reflected = (np.arange(90) >= 40) & (np.arange(90) < 70)
-    led2 = led2 + np.where(reflected[:, None], shift_m, 0.0)
+    The rat starts to walk while one LED is reflected, so only the other one shows
+    where it goes.
+    """
+    n_cam = 90
+    reflected = (np.arange(n_cam) >= 30) & (np.arange(n_cam) < 75)
+    speed = np.clip((np.arange(n_cam) - 30) / 15.0, 0.0, 1.0) * 0.2
+    center = np.column_stack([np.zeros(n_cam), np.cumsum(speed) / 30.0])
+    leds = list(_leds(center, np.zeros(n_cam)))
+    outward = np.array(shift_m) * (1.0 if bad_led == 1 else -1.0)
+    leds[bad_led] = leds[bad_led] + np.where(reflected[:, None], outward, 0.0)
     config = config_class(
         state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
     )
     prior = _prior(state_mode, position_var=0.01**2, yaw_var=0.1**2)
 
-    result = _filter(run_filter, config, led1, led2, prior)
+    result = _filter(run_filter, config, *leds, prior)
 
-    np.testing.assert_array_equal(result.camera_rejected, reflected)
-    position = np.asarray(result.filtered_means)[:, :2]
-    assert np.linalg.norm(position, axis=1).max() < 2e-3
+    rejected = np.asarray(result.led_rejected)
+    np.testing.assert_array_equal(rejected[:, bad_led], reflected)
+    assert not rejected[:, 1 - bad_led].any()
+    assert not np.asarray(result.camera_rejected).any()
+    error = np.linalg.norm(np.asarray(result.filtered_means)[:, :2] - center, axis=1)
+    assert error.max() < 0.01
+
+
+@all_filters
+def test_impossible_pair_is_skipped_if_either_led_could_be_right(
+    run_filter, config_class, state_mode
+) -> None:
+    led1, led2 = _leds(np.zeros((1, 2)), np.zeros(1), spacing=0.15)
+    config = config_class(
+        state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
+    )
+    prior = _prior(state_mode, position_var=0.5**2, yaw_var=0.5**2)
+
+    with pytest.warns(UserWarning, match="led_distance"):
+        result = _filter(run_filter, config, led1, led2, prior)
+
+    assert np.asarray(result.camera_rejected).all()
+    assert not np.asarray(result.led_rejected).any()
+    np.testing.assert_allclose(result.filtered_means[0, :2], 0.0, atol=1e-6)
 
 
 @pytest.mark.filterwarnings("ignore:.*led_distance:UserWarning")

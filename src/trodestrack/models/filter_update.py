@@ -437,6 +437,65 @@ def update_heading(
     return lax.cond(observation_flag, do_update, no_update, state)
 
 
+def _is_outlier(
+    distance: jnp.ndarray, dof: jnp.ndarray | int, config: FilterCoreConfig
+) -> jnp.ndarray:
+    """Return whether the outlier check is on and rejects a squared distance."""
+    threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
+    # Written so that a NaN distance is an outlier.
+    return config.use_mahalanobis_gating & ~(distance < threshold)
+
+
+def find_wrong_led(
+    innovation: jnp.ndarray,
+    S: jnp.ndarray,
+    config: FilterCoreConfig,
+    *,
+    both_leds: jnp.ndarray,
+    heading_model: HeadingPseudoModel | None,
+    frame_idx: int,
+) -> jnp.ndarray:
+    """Find the LED to ignore when a pair is further apart than it can be.
+
+    One of the two is then not an LED, but probably a reflection. It is the one
+    that is implausible on its own, provided that the other one is not.
+
+    Parameters
+    ----------
+    innovation : jnp.ndarray
+        Measured minus predicted ``[x1, y1, x2, y2]``, shape ``(4,)`` (m).
+    S : jnp.ndarray
+        Covariance of the innovation ``(4, 4)`` (m²).
+    config : FilterCoreConfig
+        Filter configuration with the gate settings.
+    both_leds : jnp.ndarray
+        Whether both LEDs are visible (boolean scalar).
+    heading_model : HeadingPseudoModel | None
+        Heading measurement, which knows the LED spacing. Without it no LED is
+        singled out.
+    frame_idx : int
+        Frame index.
+
+    Returns
+    -------
+    jnp.ndarray
+        Which LED to ignore, boolean ``(2,)``. Both are False if the spacing is
+        possible, or if the estimate fits both LEDs or neither.
+    """
+    if heading_model is None:
+        return jnp.zeros(2, dtype=bool)
+    residuals = innovation.reshape(2, 2)
+    covariances = jnp.stack([S[:2, :2], S[2:, 2:]])
+    distances = jax.vmap(lambda r, cov: r @ psd_solve(cov, r))(residuals, covariances)
+    is_wrong = _is_outlier(distances, 2, config)
+    return (
+        is_wrong
+        & (is_wrong[0] != is_wrong[1])
+        & both_leds
+        & heading_model.leds_too_far_apart(frame_idx)
+    )
+
+
 def finish_camera_update(
     prior: FilterState,
     updated: FilterState,
@@ -470,7 +529,7 @@ def finish_camera_update(
     dof : jnp.ndarray
         Degrees of freedom of ``nis`` (integer scalar).
     both_leds : jnp.ndarray
-        Whether both LEDs are visible (boolean scalar).
+        Whether both LEDs were used (boolean scalar).
     heading_model : HeadingPseudoModel | None
         Heading measurement, None if the pair was used as two positions.
     frame_idx : int
@@ -485,12 +544,6 @@ def finish_camera_update(
     rejection : FrameRejection
         What the Mahalanobis gate rejected.
     """
-
-    def is_outlier(distance: jnp.ndarray, dof: jnp.ndarray | int) -> jnp.ndarray:
-        threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
-        # Written so that a NaN distance is an outlier.
-        return config.use_mahalanobis_gating & ~(distance < threshold)
-
     spacing_rejected = jnp.asarray(False)
     if heading_model is not None:
         spacing_rejected = (
@@ -498,7 +551,7 @@ def finish_camera_update(
             & both_leds
             & heading_model.leds_too_far_apart(frame_idx)
         )
-    camera_rejected = is_outlier(nis, dof) & ~spacing_rejected
+    camera_rejected = _is_outlier(nis, dof, config) & ~spacing_rejected
     discards_frame = camera_rejected | spacing_rejected
     state = jax.tree.map(
         lambda old, new: jnp.where(discards_frame, old, new), prior, updated
@@ -512,8 +565,8 @@ def finish_camera_update(
         )
 
     has_heading = heading_model.use_measurement(frame_idx) & ~discards_frame
-    heading_rejected = has_heading & is_outlier(
-        heading_model.squared_distance(state, frame_idx), 1
+    heading_rejected = has_heading & _is_outlier(
+        heading_model.squared_distance(state, frame_idx), 1, config
     )
     state, heading_log_lik = update_heading(
         state,
@@ -525,5 +578,9 @@ def finish_camera_update(
     return (
         state,
         log_lik + heading_log_lik,
-        FrameRejection(camera_rejected, heading_rejected, spacing_rejected),
+        FrameRejection.none()._replace(
+            camera=camera_rejected,
+            heading=heading_rejected,
+            spacing=spacing_rejected,
+        ),
     )

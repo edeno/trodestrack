@@ -460,6 +460,7 @@ def test_filter_config_writes_camera_arrays_and_npz_bundle(tmp_path: Path) -> No
     for name in ("usable_vision_mask", "camera_rejected", "heading_rejected"):
         assert bundle[name].dtype == bool
         assert bundle[name].shape == (16,)
+    assert bundle["led_rejected"].shape == (16, 2)
 
 
 def test_smooth_config_npz_bundle_includes_smoother(tmp_path: Path) -> None:

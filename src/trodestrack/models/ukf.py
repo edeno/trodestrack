@@ -59,6 +59,7 @@ from trodestrack.models.filter_common import (
     wrap_angle,
 )
 from trodestrack.models.filter_update import (
+    find_wrong_led,
     finish_camera_update,
     ukf_projected_update,
 )
@@ -285,6 +286,9 @@ class UKFResult(NamedTuple):
         Frames ``(N_cam,)`` whose heading alone the outlier check rejected. False
         does not mean that the heading was used: frames with a single LED or an
         implausible LED spacing have none.
+    led_rejected : jnp.ndarray | None
+        LEDs ``(N_cam, 2)`` that were ignored while the other one was used, because
+        the two were further apart than they can be.
     """
 
     filtered_means: jnp.ndarray  # (N_cam, n)
@@ -296,6 +300,7 @@ class UKFResult(NamedTuple):
     usable_vision_mask: jnp.ndarray | None = None
     camera_rejected: jnp.ndarray | None = None
     heading_rejected: jnp.ndarray | None = None
+    led_rejected: jnp.ndarray | None = None
 
 
 # =============================================================================
@@ -577,7 +582,6 @@ def update_step(
     )
     if heading_model is not None and not heading_model.config.use_heading_measurement:
         heading_model = None
-    use_center = both_leds & (heading_model is not None)
 
     def no_update(prior: UKFState) -> tuple[UKFState, jnp.ndarray, FrameRejection]:
         return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection.none()
@@ -588,7 +592,6 @@ def update_step(
 
         # Confidence-scaled measurement noise
         R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
-        transform, R_diag = led_center_transform(R_diag, use_center)
 
         # Compute UKF parameters
         lamb = config.alpha**2 * (n + config.kappa) - n
@@ -600,13 +603,33 @@ def update_step(
         # Transform sigma points through camera model prediction
         sigmas_camera = vmap(camera_model.predict)(sigmas)  # (2n+1, 4)
         z_pred = jnp.tensordot(w_mean, sigmas_camera, axes=1)
-        meas_deviations = (sigmas_camera - z_pred) @ transform.T
+        led_deviations = sigmas_camera - z_pred
+        led_cov = jnp.tensordot(
+            w_cov, _outer_product_batch(led_deviations, led_deviations), axes=1
+        )
+
+        # Get innovation from camera model (handles NaN → zero residual)
+        led_innovation = camera_model.innovation(frame_idx, z_pred)
+        wrong_led = find_wrong_led(
+            led_innovation,
+            led_cov + jnp.diag(R_diag),
+            config,
+            both_leds=both_leds,
+            heading_model=heading_model,
+            frame_idx=frame_idx,
+        )
+        uses_both = both_leds & ~wrong_led.any()
+        uses_led1 = only_led1 | wrong_led[1]
+        uses_led2 = only_led2 | wrong_led[0]
+        use_center = uses_both & (heading_model is not None)
+
+        transform, R_diag = led_center_transform(R_diag, use_center)
+        innovation = transform @ led_innovation
+        meas_deviations = led_deviations @ transform.T
 
         # Innovation covariance S. It is the full 4×4 covariance before
         # projection; ukf_projected_update handles exact 2D statistics.
-        S = jnp.tensordot(
-            w_cov, _outer_product_batch(meas_deviations, meas_deviations), axes=1
-        ) + jnp.diag(R_diag)
+        S = transform @ led_cov @ transform.T + jnp.diag(R_diag)
 
         # Compute cross-covariance between state and observations
         state_deviations = sigmas - m_in
@@ -614,31 +637,29 @@ def update_step(
             w_cov, _outer_product_batch(state_deviations, meas_deviations), axes=1
         )
 
-        # Get innovation from camera model (handles NaN → zero residual)
-        innovation = transform @ camera_model.innovation(frame_idx, z_pred)
-
         updated, nis, log_lik = ukf_projected_update(
             prior,
             innovation,
             S,
             P_cross,
-            both_leds & ~use_center,
-            only_led1 | use_center,  # the center sits in LED1's slot
-            only_led2,
+            uses_both & ~use_center,
+            uses_led1 | use_center,  # the center sits in LED1's slot
+            uses_led2,
         )
-        dof = jnp.where(both_leds & ~use_center, 4, 2)
+        dof = jnp.where(uses_both & ~use_center, 4, 2)
 
-        return finish_camera_update(
+        state, log_lik, rejection = finish_camera_update(
             prior,
             updated,
             nis,
             log_lik,
             config,
             dof=dof,
-            both_leds=both_leds,
+            both_leds=uses_both,
             heading_model=heading_model,
             frame_idx=frame_idx,
         )
+        return state, log_lik, rejection._replace(leds=wrong_led)
 
     return lax.cond(has_led, do_update, no_update, state)
 
@@ -671,7 +692,7 @@ def _unscented_kalman_filter_impl(
     *,
     config_for_filter: UKFConfig,
     layout: StateLayout,
-) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array, Array]:
     """Core UKF implementation staged under ``jax.jit``."""
     n_cam = int(t_cam_jax.shape[0])
 
@@ -807,6 +828,7 @@ def _unscented_kalman_filter_impl(
             "usable_vision": frame_has_led,
             "camera_rejected": rejection.camera | rejection.spacing,
             "heading_rejected": rejection.heading,
+            "led_rejected": rejection.leds,
         }
 
         # The stored estimate is the filtered one; only the prediction of the next
@@ -858,6 +880,7 @@ def _unscented_kalman_filter_impl(
         outputs["usable_vision"],
         outputs["camera_rejected"],
         outputs["heading_rejected"],
+        outputs["led_rejected"],
     )
 
 
@@ -1063,6 +1086,7 @@ def unscented_kalman_filter(
         usable_vision_mask,
         camera_rejected,
         heading_rejected,
+        led_rejected,
     ) = _unscented_kalman_filter_jit(
         initial_state,
         jnp.asarray(initial_zupt_context, dtype=bool),
@@ -1088,4 +1112,5 @@ def unscented_kalman_filter(
         usable_vision_mask=usable_vision_mask,
         camera_rejected=camera_rejected,
         heading_rejected=heading_rejected,
+        led_rejected=led_rejected,
     )

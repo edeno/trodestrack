@@ -89,6 +89,7 @@ from trodestrack.models.filter_common import (
 )
 from trodestrack.models.filter_update import (
     ekf_projected_update,
+    find_wrong_led,
     finish_camera_update,
 )
 from trodestrack.models.filter_update import (
@@ -189,6 +190,9 @@ class EKFResult(NamedTuple):
         Frames ``(N_cam,)`` whose heading alone the outlier check rejected. False
         does not mean that the heading was used: frames with a single LED or an
         implausible LED spacing have none.
+    led_rejected : jnp.ndarray | None
+        LEDs ``(N_cam, 2)`` that were ignored while the other one was used, because
+        the two were further apart than they can be.
     """
 
     filtered_means: jnp.ndarray  # (N_cam, n)
@@ -200,6 +204,7 @@ class EKFResult(NamedTuple):
     usable_vision_mask: jnp.ndarray | None = None
     camera_rejected: jnp.ndarray | None = None
     heading_rejected: jnp.ndarray | None = None
+    led_rejected: jnp.ndarray | None = None
 
 
 class EKF3DResult(NamedTuple):
@@ -235,6 +240,7 @@ class EKFComputationResult(NamedTuple):
     usable_vision_mask: jnp.ndarray
     camera_rejected: jnp.ndarray
     heading_rejected: jnp.ndarray
+    led_rejected: jnp.ndarray
 
 
 EXTENDED_KALMAN_FILTER_STATIC_ARGNAMES = (
@@ -394,6 +400,7 @@ def _extended_kalman_filter_impl(
             "usable_vision": frame_has_led,
             "camera_rejected": rejection.camera | rejection.spacing,
             "heading_rejected": rejection.heading,
+            "led_rejected": rejection.leds,
         }
 
         # The stored estimate is the filtered one; only the prediction of the next
@@ -442,6 +449,7 @@ def _extended_kalman_filter_impl(
         usable_vision_mask=outputs["usable_vision"],
         camera_rejected=outputs["camera_rejected"],
         heading_rejected=outputs["heading_rejected"],
+        led_rejected=outputs["led_rejected"],
     )
 
 
@@ -733,7 +741,6 @@ def update_step(
     )
     if heading_model is not None and not heading_model.config.use_heading_measurement:
         heading_model = None
-    use_center = both_leds & (heading_model is not None)
 
     def no_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
         return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection.none()
@@ -741,6 +748,20 @@ def update_step(
     def do_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
         # Confidence-scaled R diagonal.
         R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
+
+        H_prior = camera_model.jacobian(prior.mean)
+        wrong_led = find_wrong_led(
+            camera_model.innovation(frame_idx, camera_model.predict(prior.mean)),
+            H_prior @ prior.cov @ H_prior.T + jnp.diag(R_diag),
+            config,
+            both_leds=both_leds,
+            heading_model=heading_model,
+            frame_idx=frame_idx,
+        )
+        uses_both = both_leds & ~wrong_led.any()
+        uses_led1 = only_led1 | wrong_led[1]
+        uses_led2 = only_led2 | wrong_led[0]
+        use_center = uses_both & (heading_model is not None)
         transform, R_diag = led_center_transform(R_diag, use_center)
 
         # IEKF: re-linearize at the current iterate while updating the
@@ -778,9 +799,9 @@ def update_step(
                 corrected_innovation,
                 H,
                 R_diag,
-                both_leds & ~use_center,
-                only_led1 | use_center,  # the center sits in LED1's slot
-                only_led2,
+                uses_both & ~use_center,
+                uses_led1 | use_center,  # the center sits in LED1's slot
+                uses_led2,
             )
             # Wrap scalar heading or normalize quaternion after update.
             mean = normalize_state_orientation(updated.mean, layout)
@@ -790,19 +811,20 @@ def update_step(
             iekf_step, prior, jnp.arange(config.num_iter)
         )
         nis, log_lik = nis_all[-1], log_lik_all[-1]
-        dof = jnp.where(both_leds & ~use_center, 4, 2)
+        dof = jnp.where(uses_both & ~use_center, 4, 2)
 
-        return finish_camera_update(
+        state, log_lik, rejection = finish_camera_update(
             prior,
             updated,
             nis,
             log_lik,
             config,
             dof=dof,
-            both_leds=both_leds,
+            both_leds=uses_both,
             heading_model=heading_model,
             frame_idx=frame_idx,
         )
+        return state, log_lik, rejection._replace(leds=wrong_led)
 
     return lax.cond(has_led, do_update, no_update, state)
 
@@ -1013,6 +1035,7 @@ def extended_kalman_filter(
         usable_vision_mask=computation.usable_vision_mask,
         camera_rejected=computation.camera_rejected,
         heading_rejected=computation.heading_rejected,
+        led_rejected=computation.led_rejected,
     )
 
 

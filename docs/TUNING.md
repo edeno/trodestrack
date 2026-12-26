@@ -437,8 +437,9 @@ This section is about the 2D EKF and UKF. The experimental 3D EKF accepts or rej
 each frame as a whole and does not recover from repeated rejections.
 
 **What is judged:** The LED center is judged first. If it is rejected, nothing from
-that frame is used. The same happens if the LEDs are much further apart than
-`led_distance`, because one of them is then probably a reflection. Otherwise the
+that frame is used. If the LEDs are much further apart than `led_distance`, one of
+them is probably a reflection. The one that does not fit the estimate is then ignored,
+and the other one is used like a single visible LED. Otherwise the
 heading is judged on its own, so swapped labels cost a frame its heading but not its
 position. The test allows at least for the heading error that `measurement_noise_pos`
 and the LED spacing imply, however small `measurement_noise_heading` is. A single LED
@@ -455,16 +456,19 @@ wrong.
   therefore ignored, and a long one is followed.
 - *Rejected heading:* From the second rejection in a row the heading becomes less
   certain. The EKF follows a reversed heading after about 1.5 s, the UKF after 0.5 s.
-- *LEDs too far apart:* The frame is skipped as if the LEDs were hidden.
+- *LEDs too far apart:* If the estimate fits both LEDs or neither, the frame is skipped
+  as if the LEDs were hidden.
 
 These times are for the default threshold of 0.997. Stricter thresholds take longer: at
 0.95 the EKF needs about 3.5 s for a reversed heading.
 
-`camera_rejected` and `heading_rejected` on the filter result show the affected frames.
-Config runs save them in `filter_outputs.npz`.
+`camera_rejected`, `heading_rejected`, and `led_rejected` (one column per LED) on the
+filter result show the affected frames. Config runs save them in `filter_outputs.npz`.
 
 **Limits:**
 
+- A reflection of one LED that stays in place for seconds can be taken for the LED when
+  the animal passes it.
 - Long or frequent reflections still get through, and so do reflections that move the
   LED center by only a few centimeters. The smoother then spreads an accepted one over
   the frames before it. Clean them up first (re-track, or mask the frames).
