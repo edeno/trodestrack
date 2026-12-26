@@ -114,8 +114,8 @@ cfg = EKFConfig(
 
     # Process noise
     process_noise_pos=1e-4,              # m^2/s
-    process_noise_vel=5e-3,              # m^2/s^3
-    process_noise_heading=5e-4,          # rad^2/s
+    process_noise_vel=0.1,               # m^2/s^3
+    process_noise_heading=None,          # rad^2/s; None: 0.01, or 0.3 in vision_only
     process_noise_gyro_bias=5e-8,        # rad^2/s^3
     process_noise_accel_bias=2e-5,       # m^2/s^5
 
@@ -124,7 +124,7 @@ cfg = EKFConfig(
     measurement_noise_heading=0.05**2,   # rad^2 (~3 deg)
 
     # Dynamics
-    damping_coeff=0.2,                   # 1/s (velocity decay)
+    damping_coeff=0.2,                   # 1/s (decay of accelerometer-driven velocity)
 
     # Robustness features
     use_mahalanobis_gating=True,         # Reject outliers (3σ)
@@ -145,7 +145,8 @@ cfg = EKFConfig(
 from trodestrack.models.ukf import UKFConfig
 
 # UKF uses same base parameters plus sigma-point settings.
-# Defaults: alpha=sqrt(3)≈1.732, beta=2.0, kappa=1.0 (UKFConfig.aggressive()).
+# Defaults: alpha=0.5, beta=2.0, kappa=0.0. UKFConfig.aggressive() spreads the
+# points further; use it only when the heading is always well known.
 # Note: alpha must be large enough that (n + λ) = α² (n + κ) ≥ 1e-2
 # (UKFConfig._MIN_N_PLUS_LAMBDA). UKFConfig validates this in __post_init__
 # and rejects degenerate spreads — e.g. alpha=1e-3 with kappa=0.0, n=10
@@ -154,10 +155,10 @@ cfg = UKFConfig(
     state_mode="2d_full",
     # ... same parameters as EKFConfig ...
 
-    # UKF-specific (use the validated aggressive preset)
-    alpha=1.732,   # sqrt(3): wide sigma-point spread
+    # UKF-specific (these are the defaults)
+    alpha=0.5,     # Sigma-point spread
     beta=2.0,      # Prior knowledge (2.0 for Gaussian)
-    kappa=1.0,     # Secondary scaling parameter
+    kappa=0.0,     # Secondary scaling parameter
 )
 ```
 
@@ -200,7 +201,7 @@ led_identity:
 
 Set `initial_state: original` or `swapped` when you know the first valid dual-LED frame's label convention. Leaving it at `auto` corrects continuity breaks but cannot infer a global all-session label reversal; config-driven runs record that ambiguity in metadata and LED identity diagnostics. Time spent away from the tracker's labels costs `swap_cost_per_s` (default 0.3), so swaps lasting more than about 20 seconds may be left alone. Keep `mode: none` for colour-tracked Trodes LEDs, whose labels rarely swap.
 
-Raw IMU counts are converted with `imu.gyro_scale_dps_per_lsb` and `imu.accel_scale_g_per_lsb`, which depend on the headstage, and rotated into the body frame with `imu.sensor_to_body_rotation`. Trodes sessions default to gravity along −z because Trodes images have y pointing down. The gyro scale has no default: `load_session` raises a `ValueError` with a rough estimate from the recording if a session that uses the gyro does not set it. Calibration refuses scales and mountings that contradict the recording and prints the values to use.
+Raw IMU counts are converted with `imu.gyro_scale_dps_per_lsb` and `imu.accel_scale_g_per_lsb`, which depend on the headstage, and rotated into the body frame with `imu.sensor_to_body_rotation`. Trodes sessions default to gravity along −z because Trodes images have y pointing down. The gyro scale has no default: `load_session` raises a `ValueError` with a rough estimate from the recording if a session that uses the gyro does not set it. Calibration refuses scales, mountings and clocks (more than 0.1 s apart) that contradict the recording and prints the values to use.
 
 The CLI wrappers (`trodestrack filter --config session.yaml` and `trodestrack smooth --config session.yaml`) also run the real-data safety check by default for IMU-fused SpikeGadgets/Trodes sessions. That check runs an extra vision-only EKF over the same session and gates the fused result on trajectory envelope, speed, and fused-vs-vision position deviation; vision-only and fused log-likelihoods are *reported* in the safety report and metadata but not used to pass/fail the run. The envelope gate needs enough dual-LED frames to estimate the camera midpoint envelope (`outputs.safety_min_dual_led_frames`, default `20`), while single-LED frames still contribute to fused-vs-vision deviation checks. Expect roughly a second filter pass of runtime. Accelerometer-driven translation has an earlier calibration gate: stationary gravity must have a small horizontal component and camera-derived acceleration must align with IMU accelerometer axes above the configured thresholds.
 
@@ -311,7 +312,7 @@ source_id_to_index = {s.id: i for i, s in enumerate(specs)}
 source_active_edges = {s.id: EDGE[s.active_edge] for s in specs}
 
 # t_evt / sid / edge come from your events parquet (or load_ttl_events).
-indices = per_frame_event_indices(
+indices, delays, diagnostics = per_frame_event_indices(
     t_evt, sid, edge, t_cam,
     source_active_edges=source_active_edges,
     source_id_to_index=source_id_to_index,
@@ -323,6 +324,7 @@ result = extended_kalman_filter(
     event_source_anchors=anchors,
     event_source_covariances=covariances,
     event_indices_per_frame=indices,
+    event_delays_per_frame=delays,
 )
 ```
 
@@ -365,7 +367,7 @@ pos_std = np.sqrt(np.diagonal(pos_cov, axis1=1, axis2=2))  # (N, 2)
 
 | Mode | Dim | State Vector | Use Case |
 |------|-----|--------------|----------|
-| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | **Default**: 2D camera + 3D accel |
+| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | **Default**: 2D camera + 3D accel. Only for a level accelerometer; for a sensor on the head use `"2d_cam_6dof_imu_orientation"` |
 | `"2d_full"` | 8D | [x, y, vx, vy, theta, b_gz, b_ax, b_ay] | Standard 2D sensor fusion |
 | `"vision_only"` | 5D | [x, y, vx, vy, theta] | Camera-driven tracking; APIs still require placeholder IMU arrays |
 | `"2d_cam_6dof_imu_orientation"` | 14D | [x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az] | Experimental: 2D camera + 6-DOF IMU with quaternion orientation |

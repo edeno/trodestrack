@@ -365,6 +365,7 @@ class TestEnergyDissipation:
             arena_w=1.0,
             arena_h=1.0,
             m0=np.array([0.9, 0.5, 0.5, 0.0, 0.0]),  # Moving toward right wall
+            P0=np.zeros((5, 5)),  # No sideways motion, which a bounce would keep
             # No driving forces
             sigma_a_fwd=0.0,
             sigma_a_lat=0.0,
@@ -379,15 +380,14 @@ class TestEnergyDissipation:
         sim = simulate_rat_imu(config=config, seed=777)
         X_truth = sim["X_truth"]
 
-        px = X_truth[:, 0]
         vx = X_truth[:, 2]
         vy = X_truth[:, 3]
         ke = 0.5 * (vx**2 + vy**2)  # Kinetic energy (mass=1)
 
-        # Find collision event
-        at_wall = px >= 0.99
-        if np.any(at_wall):
-            idx_collision = np.where(at_wall)[0][0]
+        # Find collision event: the wall turns the animal around
+        turned = (vx[:-1] > 0) & (vx[1:] < 0)
+        if np.any(turned):
+            idx_collision = np.where(turned)[0][0]
 
             # KE before and after collision
             ke_before = ke[max(0, idx_collision - 10)]

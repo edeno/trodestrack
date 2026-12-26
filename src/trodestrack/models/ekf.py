@@ -28,7 +28,7 @@ The filter fuses:
 
 Key features:
     - IMU pre-integration between camera frames
-    - Velocity damping to model drag
+    - Decay of accelerometer-driven velocity, which limits drift while LEDs are hidden
     - Dual-LED position and heading measurements
     - Experimental 3D camera + quaternion 6-DOF IMU filtering
     - Mahalanobis gating for outlier rejection
@@ -48,6 +48,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import jacfwd, lax, tree_util
+from scipy.spatial.transform import Rotation
 
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
@@ -64,11 +65,13 @@ from trodestrack.models.filter_common import (
     estimate_led_spacing,
     gaussian_log_likelihood_masked,
     imu_stationary_zupt_gate,
+    initial_covariance,
     initialize_state,
     joseph_update,
     led_center_transform,
     normalize_state_orientation,
     psd_solve,
+    scan_imu_steps,
     state_yaw,
     symmetrize,
     update_zupt,
@@ -85,12 +88,16 @@ from trodestrack.models.filter_update import (
     ekf_projected_update,
     finish_camera_update,
 )
+from trodestrack.models.filter_update import (
+    update_heading as update_heading,
+)
 from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.quaternion import rotate_vector_world_to_body
 from trodestrack.models.sensors.camera_position import CameraPositionModel
 from trodestrack.models.sensors.camera_position_3d import Camera3DPositionModel
 from trodestrack.models.sensors.event_location import (
     EventLocationModel,
+    ResolvedEvents,
     resolve_event_inputs,
     update_event_location,
 )
@@ -230,7 +237,6 @@ class EKFComputationResult(NamedTuple):
 EXTENDED_KALMAN_FILTER_STATIC_ARGNAMES = (
     "layout",
     "config_for_filter",
-    "max_events_per_frame",
 )
 # Buffer donation not beneficial: input shapes (N_cam, 2) don't match output shapes (N_cam, n)
 # XLA cannot reuse donated buffers when shapes differ. Donation only helps when input
@@ -249,14 +255,11 @@ def _extended_kalman_filter_impl(
     Z_cam_led2_jax: jnp.ndarray,
     mask_cam_jax: jnp.ndarray,
     conf_cam_jax: jnp.ndarray | None,
-    event_source_anchors_jax: jnp.ndarray,
-    event_source_covariances_jax: jnp.ndarray,
-    event_indices_per_frame_jax: jnp.ndarray,
+    events: ResolvedEvents,
     imu_steps: ImuSteps,
     *,
     config_for_filter: EKFConfig,
     layout: StateLayout,
-    max_events_per_frame: int,
 ) -> EKFComputationResult:
     """Core EKF implementation staged under ``jax.jit``."""
     n_cam = int(t_cam_jax.shape[0])
@@ -281,10 +284,10 @@ def _extended_kalman_filter_impl(
     )
 
     event_model = EventLocationModel(
-        source_anchors=event_source_anchors_jax,
-        source_covariances=event_source_covariances_jax,
+        source_anchors=events.anchors,
+        source_covariances=events.covariances,
         layout=layout,
-        max_events_per_frame=max_events_per_frame,
+        max_events_per_frame=events.indices.shape[1],
         dtype=initial_state.mean.dtype,
     )
 
@@ -301,31 +304,22 @@ def _extended_kalman_filter_impl(
         both_leds, only_led1, only_led2, _ = camera_model.subspace(t_idx)
         frame_has_led = mask_cam_jax[t_idx] & (both_leds | only_led1 | only_led2)
 
-        def propagate_from_prev(state_in):
-            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
-
-            def propagate_imu(state, step):
-                imu_idx, dt = step
-                is_valid = imu_idx >= 0
-
-                def do_propagate(s):
-                    u = U_imu_jax[imu_idx]
-                    return predict_step(
-                        s, u, dt, config_for_filter, frame_has_led, layout=layout
-                    )
-
-                def no_propagate(s):
-                    return s
-
-                return lax.cond(is_valid, do_propagate, no_propagate, state), None
-
-            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
-            return state_out
-
-        def no_propagate(state_in):
-            return state_in
-
-        state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
+        state_pred = scan_imu_steps(
+            lambda state, u, step: predict_step(
+                state,
+                u,
+                step.dt,
+                config_for_filter,
+                frame_has_led,
+                has_imu=step.has_imu,
+                is_measurement=step.is_measurement,
+                layout=layout,
+            ),
+            state_prev,
+            imu_steps,
+            t_idx,
+            U_imu_jax,
+        )
 
         state_after_camera, log_lik_camera, rejection = update_step(
             state_pred,
@@ -380,11 +374,11 @@ def _extended_kalman_filter_impl(
             layout=layout,
         )
 
-        event_source_indices = event_indices_per_frame_jax[t_idx]
         state_filt, log_lik_event = update_event_location(
             state_after_zupt,
             event_model,
-            event_source_indices,
+            events.indices[t_idx],
+            events.delays[t_idx],
         )
 
         log_lik_k = log_lik_camera + log_lik_zupt + log_lik_event
@@ -467,6 +461,8 @@ def predict_step(
     config: EKFConfig,
     has_vision: bool = True,
     *,
+    has_imu: bool | jnp.ndarray = True,
+    is_measurement: bool | jnp.ndarray = True,
     layout: StateLayout,
 ) -> EKFState:
     """EKF prediction step using IMU measurement.
@@ -484,6 +480,12 @@ def predict_step(
     has_vision : bool, default True
         Whether a camera measurement is available at the current frame (for
         blackout-aware Q scaling).
+    has_imu : bool, default True
+        Whether ``u_imu`` describes this step; see ``ImuSteps.has_imu``.
+    is_measurement : bool, default True
+        Whether the step ends at the sample itself; see ``ImuSteps.is_measurement``.
+        Only then does the accelerometer correct the tilt, so that a sample held
+        up to a camera frame is not counted twice.
     layout : StateLayout
         State index mapping.
 
@@ -506,6 +508,7 @@ def predict_step(
             enable_experimental_accel_translation=(
                 config.enable_experimental_accel_translation
             ),
+            has_imu=has_imu,
         )
 
     # Predict mean
@@ -526,6 +529,7 @@ def predict_step(
             enable_experimental_accel_translation=(
                 config.enable_experimental_accel_translation
             ),
+            has_imu=has_imu,
         )
     else:
         # Jacobian
@@ -533,13 +537,8 @@ def predict_step(
         F_x = F(m)
 
     # Wrap scalar heading or normalize quaternion orientation.
-    if layout.has_heading_2d:
-        h_idx = get_heading_index(layout)
-        m_pred = m_pred.at[h_idx].set(wrap_angle(m_pred[h_idx]))
-        q_heading = m_pred[h_idx]
-    else:
-        m_pred = normalize_state_orientation(m_pred, layout)
-        q_heading = state_yaw(m_pred, layout)
+    m_pred = normalize_state_orientation(m_pred, layout)
+    q_heading = state_yaw(m_pred, layout)
 
     # Assemble process noise using shared helper
     # Use predicted heading θ⁺ for tighter alignment between dynamics and Q
@@ -549,6 +548,7 @@ def predict_step(
         dt=dt_imu,
         n=m.shape[0],
         has_vision=has_vision,
+        has_imu=has_imu,
         dtype=m.dtype,
         orientation_quaternion=(
             m_pred[jnp.array(layout.heading_idx, dtype=jnp.int32)]
@@ -567,6 +567,7 @@ def predict_step(
             predicted_state,
             u_imu,
             config,
+            active=jnp.logical_and(has_imu, is_measurement),
             layout=layout,
         )
 
@@ -600,6 +601,7 @@ def _apply_gravity_orientation_update(
     u_imu: jnp.ndarray,
     config: EKFConfig,
     *,
+    active: bool | jnp.ndarray,
     layout: StateLayout,
 ) -> EKFState:
     """Apply gated accelerometer gravity-direction update for quaternion layouts."""
@@ -636,6 +638,7 @@ def _apply_gravity_orientation_update(
     gyro_norm = jnp.linalg.norm(gyro_unbiased)
     use_update = (
         jnp.asarray(config.use_gravity_orientation_update)
+        & active
         & jnp.isfinite(accel_unbiased).all()
         & jnp.isfinite(gyro_unbiased).all()
         & (accel_norm > 1e-6)
@@ -761,7 +764,11 @@ def update_step(
             # update; for subsequent IEKF iterations it shifts the
             # innovation so the same prior absorbs the linearization
             # change instead of the posterior of the previous step.
-            corrected_innovation = innovation + H @ (iterate.mean - prior.mean)
+            moved = iterate.mean - prior.mean
+            if layout.has_heading_2d:
+                h_idx = get_heading_index(layout)
+                moved = moved.at[h_idx].set(wrap_angle(moved[h_idx]))
+            corrected_innovation = innovation + H @ moved
 
             updated, nis, log_lik = ekf_projected_update(
                 prior,
@@ -773,11 +780,7 @@ def update_step(
                 only_led2,
             )
             # Wrap scalar heading or normalize quaternion after update.
-            if layout.has_heading_2d:
-                h_idx = get_heading_index(layout)
-                mean = updated.mean.at[h_idx].set(wrap_angle(updated.mean[h_idx]))
-            else:
-                mean = normalize_state_orientation(updated.mean, layout)
+            mean = normalize_state_orientation(updated.mean, layout)
             return EKFState(mean=mean, cov=updated.cov), (nis, log_lik)
 
         updated, (nis_all, log_lik_all) = lax.scan(
@@ -796,101 +799,9 @@ def update_step(
             both_leds=both_leds,
             heading_model=heading_model,
             frame_idx=frame_idx,
-            update_heading=update_heading,
         )
 
     return lax.cond(has_led, do_update, no_update, state)
-
-
-def update_heading(
-    state: EKFState,
-    heading_model: HeadingPseudoModel,
-    frame_idx: int,
-    observation_is_valid: bool | jnp.ndarray,
-    *,
-    layout: StateLayout,
-) -> tuple[EKFState, jnp.ndarray]:
-    """Apply 1D heading pseudo-measurement update using heading model.
-
-    Parameters
-    ----------
-    state : EKFState
-        Current state (after position update).
-    heading_model : HeadingPseudoModel
-        Heading measurement model with preallocated frame data.
-    frame_idx : int
-        Current frame index.
-    observation_is_valid : bool | jnp.ndarray
-        Camera validity flag (False skips update entirely).
-    layout : StateLayout
-        State index mapping.
-
-    Returns
-    -------
-    state : EKFState
-        Updated state.
-    log_likelihood : jnp.ndarray
-        Heading measurement log-likelihood (scalar), zero if not updated.
-
-    Notes
-    -----
-    Invalid heading geometry is skipped exactly. Large-R gating alone is not a
-    no-op when heading covariance is large.
-    """
-    observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
-
-    def no_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
-        return state_in, jnp.array(0.0, dtype=state_in.mean.dtype)
-
-    def do_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
-        use_heading = heading_model.use_measurement(frame_idx)
-
-        def apply_update(state_valid: EKFState) -> tuple[EKFState, jnp.ndarray]:
-            m, P = state_valid.mean, state_valid.cov
-
-            # Get heading prediction from model
-            h_pred_vec = heading_model.predict(m)  # (1,)
-
-            # Get innovation from model (already angle-wrapped)
-            innovation_vec = heading_model.innovation(frame_idx, h_pred_vec)  # (1,)
-            innov = innovation_vec[0]
-
-            # Get measurement covariance from model
-            R_mat = heading_model.meas_cov(frame_idx)  # (1, 1)
-
-            # Get Jacobian from model
-            H = heading_model.jacobian(m)  # (1, n)
-
-            # Innovation covariance (1x1 matrix)
-            S = H @ P @ H.T + R_mat
-
-            # Kalman gain (n, 1)
-            K = psd_solve(S, H @ P).T
-
-            # Mean update
-            m_upd = m + (K @ jnp.array([[innov]])).ravel()
-
-            # Wrap scalar heading or normalize quaternion after update
-            if layout.has_heading_2d:
-                h_idx = get_heading_index(layout)
-                m_upd = m_upd.at[h_idx].set(wrap_angle(m_upd[h_idx]))
-            else:
-                m_upd = normalize_state_orientation(m_upd, layout)
-
-            # Covariance update using Joseph form
-            P_upd = joseph_update(P, K, H, R_mat)
-
-            # Log-likelihood
-            S_scalar = S[0, 0]
-            log_lik = -0.5 * (
-                jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + innov**2 / S_scalar
-            )
-
-            return EKFState(m_upd, P_upd), log_lik
-
-        return lax.cond(use_heading, apply_update, no_update, state_in)
-
-    return lax.cond(observation_flag, do_update, no_update, state)
 
 
 # =============================================================================
@@ -911,6 +822,7 @@ def extended_kalman_filter(
     event_source_anchors: np.ndarray | None = None,
     event_source_covariances: np.ndarray | None = None,
     event_indices_per_frame: np.ndarray | None = None,
+    event_delays_per_frame: np.ndarray | None = None,
 ) -> EKFResult:
     """Run Extended Kalman Filter on a full trajectory.
 
@@ -947,6 +859,10 @@ def extended_kalman_filter(
     conf_cam : np.ndarray | None, optional
         Confidence scores (N_cam, 4) for [x1,y1,x2,y2] in [0, 1]. If provided,
         measurement noise is scaled per-dimension.
+    event_delays_per_frame : np.ndarray | None, optional
+        Time from each event to its camera frame (s), shaped like
+        ``event_indices_per_frame``. The event is compared with where the animal
+        was that long before the frame. None means zero.
 
     Returns
     -------
@@ -979,9 +895,8 @@ def extended_kalman_filter(
     # Validate timestamps (finite + strictly increasing). The CLI already
     # enforces this; replicate at the Python API boundary so callers using
     # the function directly get the same guard. Without this, NaN / inf
-    # / decreasing entries propagate through np.diff into compute_imu_-
-    # index_arrays and IMU pre-integration and silently produce NaN
-    # filtered_means.
+    # / decreasing entries propagate into compute_imu_steps and silently
+    # produce NaN filtered_means.
     validate_timestamps(
         t_imu, name="t_imu", func_name="extended_kalman_filter", min_size=2
     )
@@ -1012,15 +927,11 @@ def extended_kalman_filter(
         None if conf_cam is None else jnp.clip(jnp.array(conf_cam), 1e-2, 1.0)
     )
 
-    (
-        event_source_anchors_jax,
-        event_source_covariances_jax,
-        event_indices_per_frame_jax,
-        max_events_per_frame,
-    ) = resolve_event_inputs(
+    events = resolve_event_inputs(
         event_source_anchors,
         event_source_covariances,
         event_indices_per_frame,
+        event_delays_per_frame,
         n_cam=int(t_cam_jax.shape[0]),
         func_name="extended_kalman_filter",
     )
@@ -1056,9 +967,6 @@ def extended_kalman_filter(
             Z_cam_led1_jax,
             Z_cam_led2_jax,
             mask_cam_jax,
-            dt_cam=jnp.mean(
-                jnp.diff(t_cam_jax)
-            ),  # Keep as JAX scalar for JIT compatibility
             led_distance=config_for_filter.led_distance,
             layout=layout,
         )
@@ -1086,13 +994,10 @@ def extended_kalman_filter(
         Z_cam_led2_jax,
         mask_cam_jax,
         conf_cam_jax,
-        event_source_anchors_jax,
-        event_source_covariances_jax,
-        event_indices_per_frame_jax,
+        events,
         imu_steps,
         config_for_filter=config_for_filter,
         layout=layout,
-        max_events_per_frame=max_events_per_frame,
     )
 
     return EKFResult(
@@ -1269,40 +1174,21 @@ def _extended_kalman_filter_3d_core(
         has_vision = jnp.any(camera_model.valid_coordinates(t_idx))
         has_seen_vision_next = has_seen_vision_prev | has_vision
 
-        def propagate_from_prev(state_in: EKFState) -> EKFState:
-            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
-
-            def propagate_imu(
-                state_imu: EKFState, step: tuple[jnp.ndarray, jnp.ndarray]
-            ):
-                imu_idx, dt = step
-
-                def do_propagate(state_valid: EKFState) -> EKFState:
-                    return predict_step(
-                        state_valid,
-                        U_imu_jax[imu_idx],
-                        dt,
-                        config_for_filter,
-                        has_vision=has_vision,
-                        layout=layout,
-                    )
-
-                state_out = lax.cond(
-                    imu_idx >= 0,
-                    do_propagate,
-                    lambda state_invalid: state_invalid,
-                    state_imu,
-                )
-                return state_out, None
-
-            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
-            return state_out
-
-        state_pred = lax.cond(
-            t_idx == 0,
-            lambda state_in: state_in,
-            propagate_from_prev,
+        state_pred = scan_imu_steps(
+            lambda state, u, step: predict_step(
+                state,
+                u,
+                step.dt,
+                config_for_filter,
+                has_vision,
+                has_imu=step.has_imu,
+                is_measurement=step.is_measurement,
+                layout=layout,
+            ),
             state_prev,
+            imu_steps,
+            t_idx,
+            U_imu_jax,
         )
         predicted_mean = state_pred.mean
         predicted_covariance = state_pred.cov
@@ -1408,6 +1294,33 @@ _extended_kalman_filter_3d_jit = jax.jit(
 )
 
 
+def _orientation_from_leds(leds_world: np.ndarray, leds_body: np.ndarray) -> Rotation:
+    """Body-to-world rotation that best explains one frame of LEDs.
+
+    Parameters
+    ----------
+    leds_world, leds_body : np.ndarray
+        Matching LED positions ``(n_leds, 3)`` in meters.
+
+    Returns
+    -------
+    Rotation
+        Best rotation. LEDs on one line do not show the turn about that line; it is
+        then chosen to keep the body as level as possible.
+    """
+    leds_world = leds_world - leds_world.mean(axis=0)
+    leds_body = leds_body - leds_body.mean(axis=0)
+    spread = np.sum(leds_body**2)
+    if spread == 0.0:
+        return Rotation.identity()
+    up = np.array([[0.0, 0.0, 1.0]])
+    weights = np.append(np.full(len(leds_body), 1.0 / spread), 1e-3)
+    rotation, _ = Rotation.align_vectors(
+        np.vstack([leds_world, up]), np.vstack([leds_body, up]), weights=weights
+    )
+    return rotation
+
+
 def _initialize_3d_state(
     Z_cam_leds: jnp.ndarray,
     led_offsets_body: jnp.ndarray,
@@ -1415,60 +1328,49 @@ def _initialize_3d_state(
     layout: StateLayout,
     mask_cam_leds: jnp.ndarray | None,
 ) -> EKFState:
-    """Initialize a 3D quaternion state from the first usable camera frame."""
+    """Initialize a 3D quaternion state at the first camera frame.
+
+    The position is the first one seen, and the orientation that of the first frame
+    with two or more LEDs, or identity without one. What is not seen in the first
+    frame itself is only a guess for it, and gets a large uncertainty.
+    """
     valid_leds = jnp.isfinite(Z_cam_leds).all(axis=2)
     if mask_cam_leds is not None:
         valid_leds = valid_leds & mask_cam_leds
 
-    counts = jnp.sum(valid_leds, axis=1)
-    frame_idx = int(np.argmax(np.asarray(counts > 0)))
-    has_valid = bool(np.asarray(counts[frame_idx] > 0))
+    counts = np.asarray(jnp.sum(valid_leds, axis=1))
+    position_frame = int(np.argmax(counts >= 1))
+    orientation_frame = int(np.argmax(counts >= 2))
 
     mean = jnp.zeros(layout.n)
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
     pos_idx = jnp.array(layout.pos_idx, dtype=jnp.int32)
-    mean = mean.at[quat_idx].set(jnp.array([1.0, 0.0, 0.0, 0.0]))
+    orientation = Rotation.identity()
 
-    if has_valid:
-        frame_valid = valid_leds[frame_idx]
-        denom = jnp.maximum(jnp.sum(frame_valid), 1)
-        centroid_world = (
-            jnp.sum(
-                jnp.where(frame_valid[:, None], Z_cam_leds[frame_idx], 0.0),
-                axis=0,
-            )
-            / denom
+    if counts[orientation_frame] >= 2:
+        valid = np.asarray(valid_leds[orientation_frame])
+        orientation = _orientation_from_leds(
+            np.asarray(Z_cam_leds[orientation_frame])[valid],
+            np.asarray(led_offsets_body)[valid],
         )
-        centroid_body = (
-            jnp.sum(
-                jnp.where(frame_valid[:, None], led_offsets_body, 0.0),
-                axis=0,
-            )
-            / denom
+    if counts[position_frame] >= 1:
+        valid = np.asarray(valid_leds[position_frame])
+        from_center = orientation.apply(np.asarray(led_offsets_body)[valid])
+        position = np.mean(
+            np.asarray(Z_cam_leds[position_frame])[valid] - from_center, axis=0
         )
-        mean = mean.at[pos_idx].set(centroid_world - centroid_body)
+        mean = mean.at[pos_idx].set(jnp.asarray(position, dtype=mean.dtype))
+    # SciPy puts the scalar last
+    mean = mean.at[quat_idx].set(jnp.asarray(np.roll(orientation.as_quat(), 1)))
 
-    # Position / velocity prior tightness depends on whether we actually
-    # observed an LED in this frame. With ``has_valid`` the centroid is a
-    # good initial guess (5 cm std). Without it the mean is the arbitrary
-    # origin, and the prior must advertise that arbitrariness via wide
-    # variance — otherwise downstream camera updates anchor against a
-    # falsely-confident origin (verified: pre-fix returned origin with
-    # 0.05² position variance even when no LEDs were observed).
-    pos_var = 0.05**2 if has_valid else 10.0**2
-    vel_var = 0.2**2 if has_valid else 1.0**2
-
-    cov = jnp.eye(layout.n) * 1.0
-    for idx in layout.pos_idx:
-        cov = cov.at[idx, idx].set(pos_var)
-    for idx in layout.vel_idx:
-        cov = cov.at[idx, idx].set(vel_var)
-    for idx in layout.heading_idx:
-        cov = cov.at[idx, idx].set(0.5**2)
-    for idx in layout.bias_gyro_idx:
-        cov = cov.at[idx, idx].set(0.05**2)
-    for idx in layout.bias_accel_idx:
-        cov = cov.at[idx, idx].set(0.1**2)
+    # Seen only later, the animal may have been anywhere in the first frame. Claiming
+    # otherwise makes the filter hold on to the guess and reject correct LEDs.
+    pos_var = 0.05**2 if counts[0] >= 1 else 10.0**2
+    # Half of an angle's deviation, for each quaternion component
+    angle_std = 0.5 if counts[0] >= 2 else np.pi / 2
+    cov = initial_covariance(
+        layout, pos_var=pos_var, orientation_cov=(0.5 * angle_std) ** 2 * jnp.eye(4)
+    )
     return EKFState(mean=mean, cov=cov)
 
 

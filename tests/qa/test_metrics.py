@@ -671,6 +671,15 @@ def test_autocorrelation_multivariate():
     assert_allclose(acf[:, 0], 1.0, atol=1e-10)
 
 
+def test_autocorrelation_stays_within_one():
+    """Few overlapping samples must not push a correlation beyond ±1."""
+    x = np.array([1.0, 0.0, 0.0, 0.0, -1.0])
+
+    acf = compute_residual_autocorrelation(x, max_lag=4)
+
+    assert_allclose(acf, [1.0, 0.0, 0.0, 0.0, -0.5])
+
+
 def test_autocorrelation_constant_input():
     """Constant input should return ACF[0]=1, rest=NaN."""
     constant = np.ones(50)

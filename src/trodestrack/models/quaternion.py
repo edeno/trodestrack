@@ -157,6 +157,25 @@ def quaternion_from_rotation_vector(
     return normalize_quaternion(quat)
 
 
+def body_rotation_to_quaternion(quat: jnp.ndarray) -> jnp.ndarray:
+    """Jacobian of a quaternion with respect to a small rotation of the body.
+
+    Parameters
+    ----------
+    quat : jnp.ndarray
+        Scalar-first body-to-world unit quaternion ``(4,)``.
+
+    Returns
+    -------
+    jnp.ndarray
+        Matrix ``J`` of shape ``(4, 3)``: turning the body by a small rotation
+        vector ``r`` (rad, body axes) changes the quaternion by ``J @ r``. An
+        angle covariance ``C`` becomes the quaternion covariance ``J @ C @ J.T``.
+    """
+    w, x, y, z = quat
+    return 0.5 * jnp.array([[-x, -y, -z], [w, -z, y], [z, w, -x], [-y, x, w]])
+
+
 def integrate_body_gyro(
     quat_body_to_world: jnp.ndarray,
     omega_body: jnp.ndarray,

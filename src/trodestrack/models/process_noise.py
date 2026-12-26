@@ -5,8 +5,16 @@ from typing import Any, cast
 import jax.numpy as jnp
 from jax import Array
 
-from trodestrack.models.filter_common import build_G_matrix_generic, symmetrize
-from trodestrack.models.quaternion import rotate_vector_body_to_world
+from trodestrack.models.filter_common import (
+    UNMEASURED_TURN_NOISE,
+    build_G_matrix_generic,
+    symmetrize,
+)
+from trodestrack.models.quaternion import (
+    body_rotation_to_quaternion,
+    quaternion_from_rotation_vector,
+    rotate_vector_body_to_world,
+)
 from trodestrack.models.state_layout import (
     LAYOUT_REGISTRY,
     StateLayout,
@@ -82,12 +90,13 @@ def build_Q_rate(config: Any, n: int, dtype: Any = jnp.float32) -> jnp.ndarray:
 
     # Heading/orientation noise
     if layout.has_heading_2d:
-        diag = diag.at[layout.heading_idx].set(config.process_noise_heading)
+        diag = diag.at[layout.heading_idx].set(config.heading_noise)
     else:
-        # 3D orientation (Euler or quaternion)
+        # A rotation by an angle changes a unit quaternion by half of it.
+        per_angle = 0.25 if layout.has_quaternion_orientation else 1.0
         heading_indices = cast(tuple[int, ...], layout.heading_idx)
         for idx in heading_indices:
-            diag = diag.at[idx].set(config.process_noise_heading)
+            diag = diag.at[idx].set(per_angle * config.heading_noise)
 
     # Gyro bias noise
     for idx in layout.bias_gyro_idx:
@@ -164,6 +173,7 @@ def assemble_Q(
     n: int,
     *,
     has_vision: bool | Array,
+    has_imu: bool | Array = True,
     dtype=jnp.float32,
     G_override: jnp.ndarray | None = None,
     Qu_override: jnp.ndarray | None = None,
@@ -183,6 +193,9 @@ def assemble_Q(
         State dimension.
     has_vision : bool
         Whether vision is available (affects dropout scaling).
+    has_imu : bool, default True
+        Whether an IMU sample describes this step. Without one, turns are not
+        measured and the heading noise covers them.
     dtype : jnp.dtype, default jnp.float32
         Array dtype.
     G_override : jnp.ndarray | None, optional
@@ -190,9 +203,9 @@ def assemble_Q(
     Qu_override : jnp.ndarray | None, optional
         Optional IMU input covariance (3, 3).
     orientation_quaternion : jnp.ndarray | None, optional
-        Scalar-first body-to-world quaternion used to map full 3-axis
-        accelerometer input noise for quaternion layouts. If omitted, yaw-only
-        mapping is used as a conservative planar approximation.
+        Scalar-first body-to-world quaternion that maps gyro noise, and accelerometer
+        noise when it drives translation, into the state. If omitted, a level head
+        with yaw ``theta`` is assumed.
 
     Returns
     -------
@@ -231,6 +244,15 @@ def assemble_Q(
 
     # Base random-walk diffusion (time-scaled)
     Q_rate = build_Q_rate(config, n, dtype=dtype) * jnp.asarray(dt, dtype=dtype)
+
+    if layout is not None and layout.bias_gyro_idx:
+        extra = jnp.where(has_imu, 0.0, UNMEASURED_TURN_NOISE * dt).astype(dtype)
+        if layout.has_heading_2d:
+            h_idx = get_heading_index(layout)
+            Q_rate = Q_rate.at[h_idx, h_idx].add(extra)
+        elif layout.has_quaternion_orientation:
+            quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+            Q_rate = Q_rate.at[quat_idx, quat_idx].add(0.25 * extra)
 
     # Apply adaptive Q scaling during dropout (dimension-agnostic)
     if getattr(config, "adaptive_q_during_dropout", False):
@@ -312,34 +334,21 @@ def assemble_Q(
                 Q = Q_rate + G @ Qu @ G.T
             elif layout.has_quaternion_orientation:
                 G = jnp.zeros((n, n_gyro + n_accel), dtype=dtype)
-                quat_indices = cast(tuple[int, int, int, int], layout.heading_idx)
-                half_dt = 0.5 * jnp.asarray(dt, dtype=dtype)
-                # Gyro input noise is applied to the vector quaternion
-                # components. Independent diffusion on qw remains in Q_rate as
-                # a conservative prototype covariance term; normalization keeps
-                # the state on the unit-quaternion manifold after prediction.
-                for row, col in zip(quat_indices[1:], range(3), strict=True):
-                    G = G.at[row, col].set(half_dt)
+                quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+                quat = (
+                    quaternion_from_rotation_vector(jnp.array([0.0, 0.0, theta]))
+                    if orientation_quaternion is None
+                    else orientation_quaternion
+                ).astype(dtype)
+                G = G.at[quat_idx, :n_gyro].set(body_rotation_to_quaternion(quat) * dt)
 
                 if getattr(config, "enable_experimental_accel_translation", False):
                     accel_col = n_gyro
                     dt_arr = jnp.asarray(dt, dtype=dtype)
                     half_dt2 = 0.5 * dt_arr**2
-                    if orientation_quaternion is None:
-                        c, s = jnp.cos(theta), jnp.sin(theta)
-                        rotation_world_from_body = jnp.array(
-                            [
-                                [c, -s, 0.0],
-                                [s, c, 0.0],
-                                [0.0, 0.0, 1.0],
-                            ],
-                            dtype=dtype,
-                        )
-                    else:
-                        rotation_world_from_body = rotate_vector_body_to_world(
-                            orientation_quaternion,
-                            jnp.eye(3, dtype=dtype),
-                        ).T
+                    rotation_world_from_body = rotate_vector_body_to_world(
+                        quat, jnp.eye(3, dtype=dtype)
+                    ).T
 
                     for dim, (pos_i, vel_i) in enumerate(
                         zip(layout.pos_idx, layout.vel_idx, strict=True)

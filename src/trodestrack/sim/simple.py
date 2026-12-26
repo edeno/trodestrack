@@ -23,6 +23,20 @@ import numpy as np
 
 from .utils import SimOut, density_to_sample_std
 
+# Distance between the rear (LED1) and front (LED2) LED
+LED_DISTANCE_M = 0.04
+
+
+def _led_positions(
+    x: np.ndarray, y: np.ndarray, heading: np.ndarray | float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rear (LED1) and front (LED2) LED, each (T, 2), around body centers (T,)."""
+    center = np.column_stack([x, y])
+    dx = 0.5 * LED_DISTANCE_M * np.cos(heading)
+    dy = 0.5 * LED_DISTANCE_M * np.sin(heading)
+    offset = np.column_stack([dx, dy])
+    return center - offset, center + offset
+
 
 @dataclass
 class SimpleSimConfig:
@@ -269,12 +283,10 @@ def simulate_stationary(
     cam_noise_x = rng.normal(0.0, config.cam_noise_std, T_cam)
     cam_noise_y = rng.normal(0.0, config.cam_noise_std, T_cam)
 
-    Z_cam_led1 = np.column_stack(
-        [
-            position[0] + cam_noise_x,
-            position[1] + cam_noise_y,
-        ]
+    led1_truth_cam, _ = _led_positions(
+        np.full(T_cam, position[0]), np.full(T_cam, position[1]), heading
     )
+    Z_cam_led1 = led1_truth_cam + np.column_stack([cam_noise_x, cam_noise_y])
     # Match rat_imu's convention: dropped frames carry NaN LED coordinates
     # so diagnostics that infer validity from finite values agree with
     # mask_cam. Filters that honor mask_cam are unaffected.
@@ -284,11 +296,6 @@ def simulate_stationary(
     mask_led1 = mask_cam.copy()
     mask_led2 = np.zeros(T_cam, dtype=bool)  # LED2 always dropped
 
-    # Ground truth LED positions (before noise/swaps/reflections)
-    # Simple sims don't apply swaps or reflections
-    led1_truth_cam = np.column_stack(
-        [position[0] * np.ones(T_cam), position[1] * np.ones(T_cam)]
-    )
     led2_truth_cam = np.full((T_cam, 2), np.nan)  # No LED2 in stationary
 
     # Artifact tracking (simple sims don't apply swaps/reflections)
@@ -427,12 +434,8 @@ def simulate_constant_velocity(
     x_cam = initial_position[0] + vx * t_cam_exp
     y_cam = initial_position[1] + vy * t_cam_exp
 
-    Z_cam_led1 = np.column_stack(
-        [
-            x_cam + cam_noise_x,
-            y_cam + cam_noise_y,
-        ]
-    )
+    led1_truth_cam, _ = _led_positions(x_cam, y_cam, heading)
+    Z_cam_led1 = led1_truth_cam + np.column_stack([cam_noise_x, cam_noise_y])
     # Match rat_imu's convention: dropped frames carry NaN LED coordinates
     # so diagnostics inferring validity from finite values agree with mask_cam.
     Z_cam_led1[~mask_cam] = np.nan
@@ -441,9 +444,6 @@ def simulate_constant_velocity(
     mask_led1 = mask_cam.copy()
     mask_led2 = np.zeros(T_cam, dtype=bool)
 
-    # Ground truth LED positions (before noise/swaps/reflections)
-    # Simple sims don't apply swaps or reflections
-    led1_truth_cam = np.column_stack([x_cam, y_cam])
     led2_truth_cam = np.full((T_cam, 2), np.nan)  # No LED2 in constant velocity
 
     # Artifact tracking (simple sims don't apply swaps/reflections)
@@ -490,9 +490,10 @@ def simulate_circular(
 ) -> SimOut:
     """Simulate circular motion with constant angular velocity.
 
-    Ground truth follows x(t)=x_c+r cos(ωt), y(t)=y_c+r sin(ωt), heading θ(t)=ωt+π/2
-    (tangent). IMU measures specific force f=a−g; with level mounting, f is the
-    centripetal acceleration rotated to body frame (gravity along Z).
+    Ground truth follows x(t)=x_c+r cos(ωt), y(t)=y_c+r sin(ωt). The animal faces
+    where it is going: heading θ(t)=ωt+π/2, or ωt−π/2 if ω is negative. IMU measures
+    specific force f=a−g; with level mounting, f is the centripetal acceleration
+    rotated to body frame (gravity along Z).
 
     Parameters
     ----------
@@ -503,7 +504,7 @@ def simulate_circular(
     radius : float, default 0.3
         Circle radius (m).
     angular_velocity : float, default 1.0
-        Angular velocity ω (rad/s).
+        Angular velocity ω (rad/s). Negative values move clockwise.
     seed : int, default 0
         Random seed.
 
@@ -524,7 +525,7 @@ def simulate_circular(
     center = _validate_xy_array(center, "center")
     radius = _validate_finite_scalar(radius, "radius")
     angular_velocity = _validate_finite_scalar(angular_velocity, "angular_velocity")
-    # Heading is computed as ``angle + π/2`` (tangent direction)
+    # Heading is computed as ``angle ± π/2`` (tangent direction)
     # independent of the sign of ``radius``, while position and
     # velocity scale linearly with ``radius``. A negative radius
     # therefore breaks the documented "heading tangent to motion"
@@ -534,7 +535,7 @@ def simulate_circular(
     if radius <= 0:
         raise ValueError(
             f"radius must be strictly positive (heading is computed as "
-            f"angle + π/2 and is sign-blind to radius); got {radius}."
+            f"angle ± π/2 and is sign-blind to radius); got {radius}."
         )
 
     rng = np.random.default_rng(seed)
@@ -561,8 +562,9 @@ def simulate_circular(
     vx = -radius * omega * np.sin(angle)
     vy = radius * omega * np.cos(angle)
 
-    # Heading (tangent direction = angle + π/2)
-    heading = angle + np.pi / 2
+    # Heading (tangent direction, facing where the animal is going)
+    angle_to_heading = np.pi / 2 if omega >= 0 else -np.pi / 2
+    heading = angle + angle_to_heading
     heading = np.arctan2(np.sin(heading), np.cos(heading))  # Wrap to [-π, π]
 
     X_truth = np.column_stack([x, y, vx, vy, heading])
@@ -619,28 +621,13 @@ def simulate_circular(
 
     # Generate actual LED positions: LED1 = back, LED2 = front
     # Heading is tangent to circle (perpendicular to radius)
-    heading_cam = angle_cam + np.pi / 2
-    led_distance = 0.04  # 4 cm between LEDs
-    dx = 0.5 * led_distance * np.cos(heading_cam)
-    dy = 0.5 * led_distance * np.sin(heading_cam)
+    heading_cam = angle_cam + angle_to_heading
+    led1_truth_cam, led2_truth_cam = _led_positions(x_cam, y_cam, heading_cam)
+    Z_cam_led1 = led1_truth_cam + np.column_stack([cam_noise_x, cam_noise_y])
 
-    # LED1 = back LED (center - offset along heading)
-    Z_cam_led1 = np.column_stack(
-        [
-            x_cam - dx + cam_noise_x,
-            y_cam - dy + cam_noise_y,
-        ]
-    )
-
-    # LED2 = front LED (center + offset along heading)
     cam_noise_x2 = rng.normal(0.0, config.cam_noise_std, T_cam)
     cam_noise_y2 = rng.normal(0.0, config.cam_noise_std, T_cam)
-    Z_cam_led2 = np.column_stack(
-        [
-            x_cam + dx + cam_noise_x2,
-            y_cam + dy + cam_noise_y2,
-        ]
-    )
+    Z_cam_led2 = led2_truth_cam + np.column_stack([cam_noise_x2, cam_noise_y2])
 
     # Match rat_imu's convention: dropped frames carry NaN LED coordinates
     # so diagnostics inferring validity from finite values agree with
@@ -651,11 +638,6 @@ def simulate_circular(
     # Both LEDs available for heading observability
     mask_led1 = mask_cam.copy()
     mask_led2 = mask_cam.copy()
-
-    # Ground truth LED positions (before noise/swaps/reflections)
-    # Simple sims don't apply swaps or reflections
-    led1_truth_cam = np.column_stack([x_cam - dx, y_cam - dy])  # Back LED
-    led2_truth_cam = np.column_stack([x_cam + dx, y_cam + dy])  # Front LED
 
     # Artifact tracking (simple sims don't apply swaps/reflections)
     swap_applied = np.zeros(T_cam, dtype=bool)

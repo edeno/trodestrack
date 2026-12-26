@@ -3,6 +3,7 @@
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from trodestrack.models.orientation import (
     OrientationEstimatorConfig,
@@ -107,6 +108,20 @@ def test_yaw_rotation_tracks_gyro_without_roll_pitch_drift() -> None:
     assert result.diagnostics.quaternion_norm_max < 1.0 + 2e-7
 
 
+def test_unix_timestamps_give_the_same_orientation() -> None:
+    t_imu = np.arange(0.0, 2.0, 0.01)
+    gyro = np.zeros((t_imu.size, 3))
+    gyro[:, 2] = 0.8
+    accel = np.tile([0.0, 0.0, 9.80665], (t_imu.size, 1))
+
+    session_time, unix_time = (
+        estimate_orientation(t_imu=t_imu + start, gyro_xyz=gyro, accel_xyz=accel)
+        for start in (0.0, 1_700_000_000.0)
+    )
+
+    np.testing.assert_allclose(unix_time.yaw, session_time.yaw, atol=1e-4)
+
+
 def test_default_initial_gyro_bias_does_not_erase_slow_yaw() -> None:
     yaw_rate = 0.1
     t_imu = np.linspace(0.0, 10.0, 1_001)
@@ -140,6 +155,92 @@ def test_high_linear_acceleration_is_gated_out() -> None:
     assert not result.gravity_update_mask[100:180].any()
     assert result.gravity_update_mask[:90].all()
     assert result.gravity_update_mask[190:].all()
+
+
+def _bias_from_resting_animal(
+    fs_imu: float, duration_s: float, gyro_bias_z: float, gap_s: float = 0.0
+) -> np.ndarray:
+    """Estimate the yaw gyro bias of a still animal whose LEDs hide after 1 s."""
+    t_imu = np.arange(0.0, duration_s, 1.0 / fs_imu)
+    gyro = np.zeros((t_imu.size, 3))
+    gyro[:, 2] = gyro_bias_z
+    accel = np.tile([0.0, 0.0, 9.80665], (t_imu.size, 1))
+    t_cam = np.arange(0.0, duration_s, 1.0 / 25.0)
+    t_cam = t_cam[(t_cam < 1.0) | (t_cam >= 1.0 + gap_s)]
+    led1 = np.tile([-0.02, 0.0], (t_cam.size, 1))
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=gyro,
+        accel_xyz=accel,
+        config=OrientationEstimatorConfig(initial_gyro_bias_rad_s=np.zeros(3)),
+        t_cam=t_cam,
+        led1=led1,
+        led2=-led1,
+    )
+    return np.asarray(result.gyro_bias_rad_s)[:, 2]
+
+
+def test_yaw_bias_learning_does_not_depend_on_imu_rate() -> None:
+    """The camera teaches the bias, so extra IMU samples must not slow it down."""
+    slow, fast = (
+        _bias_from_resting_animal(fs, duration_s=60.0, gyro_bias_z=0.02)[-1]
+        for fs in (100.0, 400.0)
+    )
+    assert slow == pytest.approx(fast, rel=0.05)
+    assert 0.1 * 0.02 < fast < 0.02
+
+
+def test_yaw_bias_does_not_overshoot_after_a_camera_gap() -> None:
+    """The first heading after a gap holds the drift of the whole gap."""
+    bias = _bias_from_resting_animal(
+        100.0, duration_s=40.0, gyro_bias_z=0.02, gap_s=30.0
+    )
+    # Without the cap the first frame alone would add 0.36 rad/s.
+    assert np.all(bias < 0.02 * 1.15)
+    assert bias[-1] > 0.02 * 0.9
+
+
+@pytest.mark.parametrize("leds_from_s", [0.0, 2.0, 10.0])
+def test_first_heading_is_not_mistaken_for_gyro_drift(leds_from_s: float) -> None:
+    """Until the LEDs appear the yaw is arbitrary, so its error says nothing."""
+    t_imu = np.arange(0.0, 30.0, 0.005)
+    t_cam = np.arange(leds_from_s, 30.0, 1.0 / 30.0)
+    t_cam = t_cam[(t_cam < 20.0) | (t_cam > 29.0)]
+    facing = 0.02 * np.array([np.cos(2.5), np.sin(2.5)])
+    led2 = np.tile(facing, (t_cam.size, 1))
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=np.zeros((t_imu.size, 3)),
+        accel_xyz=np.tile([0.0, 0.0, GRAVITY], (t_imu.size, 1)),
+        t_cam=t_cam,
+        led1=-led2,
+        led2=led2,
+    )
+
+    assert np.max(np.abs(result.gyro_bias_rad_s)) < 1e-3
+    np.testing.assert_allclose(result.yaw[t_imu > leds_from_s + 0.1], 2.5, atol=0.01)
+
+
+def test_camera_teaches_the_bias_of_an_upside_down_sensor() -> None:
+    """There a gyro offset about its z-axis turns the estimate the other way."""
+    t_imu = np.arange(0.0, 60.0, 0.01)
+    t_cam = np.arange(0.0, 60.0, 1.0 / 30.0)
+    led1 = np.tile([-0.02, 0.0], (t_cam.size, 1))
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=np.tile([0.0, 0.0, 0.02], (t_imu.size, 1)),
+        accel_xyz=np.tile([0.0, 0.0, -GRAVITY], (t_imu.size, 1)),
+        t_cam=t_cam,
+        led1=led1,
+        led2=-led1,
+        config=OrientationEstimatorConfig(
+            initial_quaternion=np.array([0.0, 1.0, 0.0, 0.0])  # rolled over by 180 deg
+        ),
+    )
+
+    assert 0.1 * 0.02 < result.gyro_bias_rad_s[-1, 2] < 0.02
 
 
 def test_camera_yaw_correction_reduces_gyro_bias_drift() -> None:
@@ -329,3 +430,54 @@ def test_orientation_through_pitch_singularity_does_not_nan() -> None:
     assert np.isfinite(result.roll).all()
     assert np.isfinite(result.pitch).all()
     assert np.isfinite(result.yaw).all()
+
+
+def _tumbling(rate: float, start: Rotation) -> tuple[np.ndarray, np.ndarray, Rotation]:
+    """Times, gyro readings and true body-to-world rotations about changing axes."""
+    t_imu = np.arange(0.0, 10.0, 0.005)
+    phases = np.array([0.0, 1.0, 2.0])
+    gyro = rate * np.sin(np.outer(t_imu, [1.1, 0.7, 0.9]) + phases)
+    truth = [start]
+    for rate_body, dt in zip(gyro[1:], np.diff(t_imu), strict=True):
+        truth.append(truth[-1] * Rotation.from_rotvec(rate_body * dt))
+    return t_imu, gyro, Rotation.concatenate(truth)
+
+
+def _angle_to(result, truth: Rotation) -> np.ndarray:
+    estimate = Rotation.from_quat(result.quaternions, scalar_first=True)
+    return (truth.inv() * estimate).magnitude()
+
+
+def test_gyro_is_integrated_about_all_body_axes() -> None:
+    start = Rotation.from_euler("ZYX", [0.5, -0.3, 0.2])
+    t_imu, gyro, truth = _tumbling(rate=1.0, start=start)
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=gyro,
+        accel_xyz=np.zeros_like(gyro),  # free fall: no gravity correction
+        config=OrientationEstimatorConfig(
+            initial_quaternion=start.as_quat(scalar_first=True)
+        ),
+    )
+
+    assert result.diagnostics.gravity_update_fraction == 0.0
+    # Which end of a step is sampled changes the result by up to 0.015 rad
+    assert np.max(_angle_to(result, truth)) < 0.02
+
+
+def test_gravity_corrects_tilt_and_teaches_the_gyro_bias() -> None:
+    bias = np.array([0.02, -0.03, 0.0])
+    t_imu = np.arange(0.0, 200.0, 0.01)
+    truth = Rotation.from_euler("ZYX", [0.0, -0.3, 0.2])
+    gravity_body = truth.inv().apply([0.0, 0.0, GRAVITY])
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=np.tile(bias, (t_imu.size, 1)),
+        accel_xyz=np.tile(gravity_body, (t_imu.size, 1)),
+    )
+
+    np.testing.assert_allclose(result.gyro_bias_rad_s[-1][:2], bias[:2], atol=0.005)
+    np.testing.assert_allclose(result.roll[-1], 0.2, atol=0.01)
+    np.testing.assert_allclose(result.pitch[-1], -0.3, atol=0.01)

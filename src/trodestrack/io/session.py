@@ -31,6 +31,8 @@ from trodestrack.qa.imu_mounting import (
 )
 
 DEG_TO_RAD = np.pi / 180.0
+# Below this correlation of gyro and LED turns, the best lag is mostly noise.
+_MIN_CORRELATION_FOR_LAG = 0.4
 _KNOWN_GYRO_SCALES = (
     "0.070 for older 128-channel, HH256, and Neuropixels headstages, 0.0153 for "
     "newer modular stacking headstages"
@@ -41,7 +43,7 @@ _KNOWN_GYRO_SCALES = (
 class EventChannel:
     """Resolved TTL-event channel data for a session.
 
-    Either all four fields are present (TTL events configured and loaded)
+    Either all fields are present (TTL events configured and loaded)
     or this object is None entirely. Replaces four parallel Optional
     fields on PreparedSession that had to move together.
     """
@@ -50,6 +52,7 @@ class EventChannel:
     anchors: np.ndarray  # (n_sources, 2)
     covariances: np.ndarray  # (n_sources, 2, 2)
     indices_per_frame: np.ndarray  # (n_cam, max_events_per_frame), int32, -1 padded
+    delays_per_frame: np.ndarray  # (n_cam, max_events_per_frame), s from event to frame
 
     def __post_init__(self) -> None:
         if not self.sources:
@@ -86,6 +89,9 @@ class PreparedSession:
     gyro_z_for_led_identity: np.ndarray | None = None
     U_imu_for_calibration: np.ndarray | None = None
     events: EventChannel | None = None
+    # Input-file time subtracted from ``t_imu`` and ``t_cam``, before the configured
+    # ``time_offset_s`` is added
+    time_origin_s: float = 0.0
 
     @property
     def source_format(self) -> str:
@@ -143,6 +149,9 @@ def write_session_diagnostics(
     calibration = session.diagnostics.get("imu_calibration")
     if isinstance(calibration, ImuCalibrationReport):
         report_text = format_imu_calibration_report(calibration) + "\n"
+        clock_check = session.diagnostics.get("imu_clock_check")
+        if clock_check is not None:
+            report_text += f"\n{clock_check}\n"
         mounting = session.diagnostics.get("imu_mounting")
         if isinstance(mounting, ImuMountingEstimate):
             report_text += (
@@ -291,9 +300,9 @@ def _load_prepared_arrays(config: SessionConfig) -> PreparedSession:
     assert inputs.imu_measurements is not None
     assert inputs.camera_timestamps is not None
     assert inputs.led1_positions is not None
-    t_imu = np.loadtxt(inputs.imu_timestamps)
+    t_imu = np.loadtxt(inputs.imu_timestamps) + config.imu.time_offset_s
     U_imu = np.loadtxt(inputs.imu_measurements)
-    t_cam = np.loadtxt(inputs.camera_timestamps)
+    t_cam = np.loadtxt(inputs.camera_timestamps) + config.camera.time_offset_s
     led1 = np.loadtxt(inputs.led1_positions)
     led2 = (
         np.loadtxt(inputs.led2_positions)
@@ -396,6 +405,7 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
             "effective_imu_rate_hz": float(1.0 / np.median(np.diff(t_imu))),
             "camera_rate_hz": float(1.0 / np.median(np.diff(t_cam))),
             "led_distance_m": float(led_distance),
+            "time_origin_s": t_start,
         }
     }
     if U_full is None and config.imu.run_calibration:
@@ -414,6 +424,7 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
         config=config,
         gyro_z_for_led_identity=None if U_full is None else U_full[:, 2],
         U_imu_for_calibration=U_full,
+        time_origin_s=t_start,
     )
 
 
@@ -493,8 +504,8 @@ def _attach_ttl_events(session: PreparedSession) -> PreparedSession:
     covariances = np.stack([src.covariance for src in sources], axis=0)
 
     t_evt, source_id, edge = load_ttl_events(cfg.events_file)
-    indices, ttl_diagnostics = per_frame_event_indices(
-        t_evt,
+    indices, delays, ttl_diagnostics = per_frame_event_indices(
+        t_evt - session.time_origin_s,
         source_id,
         edge,
         session.t_cam,
@@ -517,6 +528,7 @@ def _attach_ttl_events(session: PreparedSession) -> PreparedSession:
         anchors=anchors,
         covariances=covariances,
         indices_per_frame=indices,
+        delays_per_frame=delays,
     )
     return replace(session, diagnostics=diagnostics, events=channel)
 
@@ -556,7 +568,12 @@ def _add_imu_calibration_diagnostics(session: PreparedSession) -> PreparedSessio
     diagnostics["imu_calibration_led_identity_applied"] = (
         config.led_identity.mode == "auto"
     )
+    clock_check = _unchecked_clock_notice(report, config)
+    if clock_check is not None:
+        diagnostics["imu_clock_check"] = clock_check
     try:
+        # A clock lag also distorts the estimates of scale and mounting
+        _validate_clock_for_fusion(report, config)
         _validate_mounting_for_fusion(mounting, config)
         _validate_calibration_for_fusion(report, config)
     except ValueError as e:
@@ -568,14 +585,13 @@ def _remove_sample_hold(imu_df: pd.DataFrame, config: SessionConfig) -> pd.DataF
     strategy = config.imu.sample_hold_strategy
     if strategy == "none":
         return imu_df.copy()
-    if strategy == "gyro_z_change":
-        col = config.imu.axis_map["gyro_z"]
-        values = imu_df[col].to_numpy()
-        keep = np.concatenate([[True], np.diff(values) != 0])
-    else:
-        cols = [config.imu.axis_map[name] for name in _axis_names()]
-        values = imu_df[cols].to_numpy()
-        keep = np.concatenate([[True], np.any(np.diff(values, axis=0) != 0, axis=1)])
+    names = {
+        "gyro_z_change": ("gyro_z",),
+        "any_gyro_change": ("gyro_x", "gyro_y", "gyro_z"),
+        "any_axis_change": _axis_names(),
+    }[strategy]
+    values = imu_df[[config.imu.axis_map[name] for name in names]].to_numpy()
+    keep = np.concatenate([[True], np.any(np.diff(values, axis=0) != 0, axis=1)])
     return imu_df.loc[keep].copy()
 
 
@@ -753,10 +769,13 @@ def _load_leds(
 
 
 def _index_or_time_column(df: pd.DataFrame, *, source: str) -> np.ndarray:
-    if "time" in df.columns:
-        return df["time"].to_numpy(dtype=float)
-    if df.index.name == "time":
-        return df.index.to_numpy(dtype=float)
+    if "time" in df.columns or df.index.name == "time":
+        time = df["time"] if "time" in df.columns else df.index
+        if not pd.api.types.is_numeric_dtype(time.dtype):
+            raise ValueError(
+                f"{source} 'time' must be numbers in seconds; got {time.dtype}."
+            )
+        return time.to_numpy(dtype=float)
     raise ValueError(
         f"{source} is missing required 'time' column (or 'time'-named index). "
         "The previous fallback of using an unnamed df.index silently "
@@ -779,6 +798,40 @@ def _median_led_distance(led1: np.ndarray, led2: np.ndarray, mask: np.ndarray) -
             "no dual-LED frames were available."
         )
     return float(np.nanmedian(np.linalg.norm(led2[valid] - led1[valid], axis=1)))
+
+
+def _unchecked_clock_notice(
+    report: ImuCalibrationReport, config: SessionConfig
+) -> str | None:
+    """Explain why the IMU and camera clocks could not be compared, if so."""
+    correlation = report.yaw_rate_fit.correlation
+    if not _uses_imu(config.filter.state_mode) or (
+        correlation >= _MIN_CORRELATION_FOR_LAG
+    ):
+        return None
+    return (
+        "The IMU and camera clocks could not be checked: gyro and LED turns are "
+        f"too weakly related (correlation {correlation:.2f}, needs "
+        f"{_MIN_CORRELATION_FOR_LAG}). Too little turning, noisy or swapped LEDs, or "
+        "clocks more than 5 s apart can cause this."
+    )
+
+
+def _validate_clock_for_fusion(
+    report: ImuCalibrationReport, config: SessionConfig
+) -> None:
+    if not _uses_imu(config.filter.state_mode):
+        return
+    lag = report.yaw_rate_fit.lag_s
+    lag_is_known = report.yaw_rate_fit.correlation >= _MIN_CORRELATION_FOR_LAG
+    if lag_is_known and abs(lag) > config.imu.calibration_max_lag_s:
+        raise ValueError(
+            f"the gyro turns {abs(lag):.2f} s {'after' if lag > 0 else 'before'} the "
+            f"LEDs (limit {config.imu.calibration_max_lag_s} s), which turns the "
+            "heading the wrong way whenever the animal starts or stops turning. "
+            "Correct the clock with\n"
+            f"  imu.time_offset_s: {config.imu.time_offset_s - lag:.2f}"
+        )
 
 
 def _validate_calibration_for_fusion(

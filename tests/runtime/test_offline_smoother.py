@@ -496,3 +496,35 @@ def test_sigma_point_smoother_strictly_improves_circular(
         f"Smoother improvement < 5% on circular sim: "
         f"filter={rmse_filter:.6f}, smoother={rmse_smoother:.6f}"
     )
+
+
+@pytest.mark.parametrize(
+    ("run_filter", "config", "smoother"),
+    [
+        (extended_kalman_filter, EKFConfig, rts_smoother),
+        (unscented_kalman_filter, UKFConfig, sigma_point_smoother),
+    ],
+)
+def test_smoothed_heading_stays_within_half_a_turn(
+    run_filter, config, smoother
+) -> None:
+    """An animal that faces -x sits at the +-180 degree boundary."""
+    rng = np.random.default_rng(0)
+    t_cam = np.arange(0.0, 10.0, 1.0 / 30.0)
+    t_imu = np.arange(0.0, 10.0, 1.0 / 100.0)
+    U_imu = np.zeros((t_imu.size, 3))
+    U_imu[:, 0] = rng.normal(scale=0.3, size=t_imu.size)
+    led1 = np.tile([0.02, 0.0], (t_cam.size, 1)) + rng.normal(
+        scale=0.002, size=(t_cam.size, 2)
+    )
+    led2 = led1 - [0.04, 0.0] + rng.normal(scale=0.002, size=led1.shape)
+    mask = np.ones(t_cam.size, dtype=bool)
+    settings = config(state_mode="2d_full", led_distance=0.04)
+
+    filtered = run_filter(settings, t_imu, U_imu, t_cam, led1, led2, mask)
+    smoothed = smoother(filtered, settings, t_imu, U_imu, t_cam, mask_cam=mask)
+
+    heading = np.asarray(smoothed.smoothed_means)[:, 4]
+    assert np.min(np.abs(heading)) > 2.5
+    assert np.ptp(np.sign(heading)) == 2, "the heading should cross the boundary"
+    assert np.max(np.abs(heading)) <= np.pi + 1e-6

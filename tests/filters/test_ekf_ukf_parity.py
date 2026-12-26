@@ -21,7 +21,27 @@ import pytest
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
-from trodestrack.sim.simple import SimpleSimConfig, simulate_stationary
+from trodestrack.sim.simple import (
+    LED_DISTANCE_M,
+    SimpleSimConfig,
+    simulate_stationary,
+)
+
+
+def _simulate_still_led_pair(cfg: SimpleSimConfig, seed: int) -> dict:
+    """Still animal facing +x with both LEDs visible.
+
+    With one LED the heading stays unknown, which is not near-linear: the center
+    can then be anywhere on a circle around the LED.
+    """
+    sim = dict(
+        simulate_stationary(cfg, position=np.array([0.5, 0.5]), heading=0.0, seed=seed)
+    )
+    noise = np.random.default_rng(seed).normal(
+        scale=cfg.cam_noise_std, size=sim["Z_cam_led1"].shape
+    )
+    sim["Z_cam_led2"] = sim["led1_truth_cam"] + [LED_DISTANCE_M, 0.0] + noise
+    return sim
 
 
 @pytest.mark.slow
@@ -38,7 +58,7 @@ def test_ekf_and_ukf_agree_on_low_noise_stationary() -> None:
         cam_noise_std=1e-4,  # 0.1 mm
         cam_dropout_prob=0.0,
     )
-    sim = simulate_stationary(cfg, position=np.array([0.5, 0.5]), heading=0.0, seed=11)
+    sim = _simulate_still_led_pair(cfg, seed=11)
 
     ekf_cfg = EKFConfig(enable_zupt=False)
     ekf_result = extended_kalman_filter(
@@ -65,16 +85,9 @@ def test_ekf_and_ukf_agree_on_low_noise_stationary() -> None:
     ekf_pos = np.asarray(ekf_result.filtered_means[:, :2])
     ukf_pos = np.asarray(ukf_result.filtered_means[:, :2])
     diff = np.linalg.norm(ekf_pos - ukf_pos, axis=1)
-    # Empirically max ~2.4 mm, mean ~1.9 mm on this low-noise stationary sim.
-    # Thresholds tighter than the existing 10% RMSE tolerance in
-    # ``test_ukf_accuracy.py`` — a 2x divergence (e.g. a sigma-point broadcast
-    # bug) would fail these but pass the 10% test.
-    assert float(diff.max()) < 5e-3, (
+    assert float(diff.max()) < 1e-4, (
         f"EKF / UKF disagree by up to {float(diff.max()) * 1000:.3f} mm "
-        f"on low-noise stationary; expected < 5 mm"
-    )
-    assert float(diff.mean()) < 3e-3, (
-        f"Mean EKF/UKF disagreement {float(diff.mean()) * 1000:.3f} mm > 3 mm"
+        f"on low-noise stationary; expected < 0.1 mm"
     )
 
 
@@ -90,7 +103,7 @@ def test_ekf_and_ukf_marginal_loglik_agree_on_low_noise() -> None:
         cam_noise_std=1e-4,
         cam_dropout_prob=0.0,
     )
-    sim = simulate_stationary(cfg, position=np.array([0.5, 0.5]), heading=0.0, seed=13)
+    sim = _simulate_still_led_pair(cfg, seed=13)
 
     ekf_cfg = EKFConfig(enable_zupt=False)
     ekf_result = extended_kalman_filter(
@@ -116,12 +129,8 @@ def test_ekf_and_ukf_marginal_loglik_agree_on_low_noise() -> None:
 
     ekf_ll = float(ekf_result.marginal_loglik)
     ukf_ll = float(ukf_result.marginal_loglik)
-    # Aggregate log-likelihood relative difference must stay < 5% — empirically
-    # ~1.6% on this low-noise sim. Looser than 1% to avoid flakiness across
-    # XLA platforms / float32 jitter, but tight enough to catch 10-20%
-    # divergences from one filter going off the rails.
-    rel_diff = abs(ekf_ll - ukf_ll) / max(abs(ekf_ll), abs(ukf_ll), 1.0)
-    assert rel_diff < 5e-2, (
+    rel_diff = abs(ekf_ll - ukf_ll) / max(abs(ekf_ll), abs(ukf_ll))
+    assert rel_diff < 1e-2, (
         f"EKF/UKF marginal log-likelihoods diverged: "
         f"EKF={ekf_ll:.4f}, UKF={ukf_ll:.4f}, rel_diff={rel_diff:.4f}"
     )

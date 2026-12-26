@@ -25,6 +25,8 @@ _TURN_WINDOW_S = 2.0
 # Only the largest turns are compared.
 _TURN_QUANTILE = 0.9
 _MIN_TURNS = 20
+# LED heading changes below this (rad) count as not turning; it is mostly LED jitter.
+_STILL_HEADING_RAD = 0.15
 # A scale is reported only when it explains the turns to within this fraction.
 _MAX_TURN_RESIDUAL_FRACTION = 0.35
 _SCALE_CANDIDATES = np.geomspace(0.1, 10.0, 185)
@@ -219,13 +221,12 @@ def _vertical_rate(
     """Rotation rate about the camera z-axis, ``(n_imu,)``, for any mounting.
 
     The z-axis follows the smoothed accelerometer so head tilt does not leak
-    into the turn.
+    into the turn. The gyro bias stays in.
     """
     up = smooth_time_series(t_imu, accel, _ACCEL_BASELINE_S)
     norm = np.linalg.norm(up, axis=1, keepdims=True)
     z_axis = np.sign(expected[2]) * up / np.maximum(norm, 1e-12)
-    rate = np.sum(gyro * z_axis, axis=1)
-    return rate - np.median(rate)
+    return np.sum(gyro * z_axis, axis=1)
 
 
 def _gyro_scale_ratio(
@@ -249,12 +250,23 @@ def _gyro_scale_ratio(
     clean = _surrounded_by_good_frames(t_cam, good_led, 0.05)
     use = inside & clean & clean[end]
     use &= np.abs(t_cam[end] - t_cam - _TURN_WINDOW_S) < 0.05
-    gyro_turn = (angle_cam[end] - angle_cam)[use]
-    led_turn = (heading[end] - heading)[use]
-    finite = np.isfinite(gyro_turn) & np.isfinite(led_turn)
-    gyro_turn, led_turn = gyro_turn[finite], led_turn[finite]
-    if gyro_turn.size == 0:
+    gyro_turn = angle_cam[end] - angle_cam
+    led_turn = heading[end] - heading
+    use &= np.isfinite(gyro_turn) & np.isfinite(led_turn)
+    if not use.any():
         return float("nan")
+
+    # Where the LEDs do not turn, the gyro shows its bias, whatever its scale. The
+    # median over all turns would not do: many animals mostly turn one way. The
+    # halfway frame rules out a full circle.
+    halfway = np.searchsorted(t_cam, t_cam + _TURN_WINDOW_S / 2.0)
+    halfway = np.minimum(halfway, t_cam.size - 1)
+    still = use & clean[halfway]
+    for change in (led_turn, heading[halfway] - heading):
+        still &= np.abs(np.angle(np.exp(1j * change))) < _STILL_HEADING_RAD
+    if np.count_nonzero(still) >= _MIN_TURNS:
+        gyro_turn = gyro_turn - np.median(gyro_turn[still])
+    gyro_turn, led_turn = gyro_turn[use], led_turn[use]
 
     large = np.abs(gyro_turn) >= np.quantile(np.abs(gyro_turn), _TURN_QUANTILE)
     gyro_turn, led_turn = gyro_turn[large], led_turn[large]
@@ -266,7 +278,8 @@ def _gyro_scale_ratio(
     residual = np.median(np.abs(np.angle(np.exp(1j * difference))), axis=0)
     best = int(np.argmin(residual))
     typical_turn = np.abs(candidates[best]) * np.median(np.abs(gyro_turn))
-    if residual[best] > _MAX_TURN_RESIDUAL_FRACTION * typical_turn:
+    # Without any turning both sides are zero, and no scale fits better than another.
+    if residual[best] >= _MAX_TURN_RESIDUAL_FRACTION * typical_turn:
         return float("nan")
     return float(candidates[best])
 

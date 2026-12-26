@@ -535,10 +535,12 @@ class TestDragConfiguration:
         sim = simulate_rat_imu(config=config, seed=1100)
         X_truth = sim["X_truth"]
 
-        vy = X_truth[:, 3]
-
-        # With 50x drag, lateral motion should die out very quickly
-        vy_final = np.abs(vy[-100:]).mean()
-        assert vy_final < 0.01, (
-            f"Extreme lateral drag should kill lateral motion: vy_final={vy_final:.4f}"
+        # The heading starts slightly off zero, so forward motion has a small world
+        # y component. Only the lateral motion of the body should die out.
+        theta = X_truth[:, 4]
+        lateral = -np.sin(theta) * X_truth[:, 2] + np.cos(theta) * X_truth[:, 3]
+        lateral_final = np.abs(lateral[-100:]).mean()
+        assert lateral_final < 0.01, (
+            "Extreme lateral drag should kill lateral motion: "
+            f"lateral_final={lateral_final:.4f}"
         )

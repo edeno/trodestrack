@@ -788,10 +788,6 @@ def main() -> None:
         led_distance=0.04,
         use_heading_measurement=True,
         enable_zupt=False,
-        # UKF-specific parameters (defaults)
-        alpha=1.732,  # sqrt(3), aggressive sigma-point spread
-        beta=2.0,  # Gaussian optimal
-        kappa=1.0,  # Secondary scaling
     )
 
     print(

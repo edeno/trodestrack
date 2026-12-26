@@ -1,30 +1,9 @@
 """Regression tests for UKF angle-wrap handling at heading = ±π.
 
-Primary bug (heading pseudo-measurement update): ``update_heading`` computes
-the predicted heading ``h_pred`` via circular mean (atan2) which wraps to
-(-π, π], but the sigma-point heading values remain in whatever numeric space
-they were generated in (typically ``m[h_idx] + offset``, unwrapped). When the
-state sits near the ±π boundary, ``h_pred`` can land on the opposite side of
-the wrap from the sigma points, making the raw subtraction
-``sigmas_heading - h_pred`` produce ~2π-sized deviations. This inflates the
-innovation covariance ``S`` by ~(2π)² and collapses the Kalman gain.
-
-The parallel fix already exists in the UKF predict step at ukf.py:362, which
-wraps heading deviations before covariance reconstruction (predict step uses
-circular mean for m_pred and raw sigmas_prop from dynamics).
-
-Secondary observations (no fix needed):
-    - Camera update ``state_deviations = sigmas - m_in``: ``m_in`` comes
-      straight from the filtered state and sigmas are generated from it
-      algebraically (no wrapping), so they stay numerically consistent and
-      the deviations are always small. No wrap needed in this path.
-    - Sigma-point smoother ``predict_between_frames_sigma``: uses arithmetic
-      mean (not circular mean) and dynamics does not wrap heading, so
-      ``m_pred`` and ``sigmas_prop`` stay in a consistent numeric space. The
-      smoother residual at offline.py:487 already wraps the cross-boundary
-      difference. No wrap needed in the deviation/cross-cov computation.
-
-The camera and smoother tests below are kept as no-regression guards.
+The heading is the only state component that wraps. The dynamics and the sigma
+points never wrap it, so differences between sigma points are true angles; only
+means and innovations are wrapped. Wrapping a difference between sigma points
+would lose the uncertainty of a wide heading prior.
 
 Strategy
 --------
@@ -41,10 +20,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from trodestrack.models.filter_common import wrap_angle
 from trodestrack.models.sensors.camera_position import CameraPositionModel
 from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
 from trodestrack.models.state_layout import LAYOUT_2D_FULL, get_heading_index
-from trodestrack.models.ukf import UKFConfig, UKFState, update_heading, update_step
+from trodestrack.models.ukf import (
+    UKFConfig,
+    UKFState,
+    predict_step,
+    unscented_kalman_filter,
+    update_heading,
+    update_step,
+)
 
 H_IDX = get_heading_index(LAYOUT_2D_FULL)  # = 4 for 2d_full
 LED_D = 0.04
@@ -111,82 +98,76 @@ def _reduction_ratio(prior: UKFState, posterior: UKFState) -> float:
 # =============================================================================
 
 
-def test_update_heading_variance_reduction_independent_of_wrap():
-    """update_heading should reduce heading variance identically at θ=0 and θ=π.
-
-    With a measurement matching the state exactly, the innovation covariance S
-    and Kalman gain K depend only on R and P -- not on the absolute heading.
-    If heading deviations are not wrapped before computing S, at θ=π the
-    deviations include ~2π values and S becomes ~(2π)² times too large,
-    collapsing K toward 0 and leaving the posterior variance unchanged.
-    """
+@pytest.mark.parametrize("heading_sd", [0.1, 0.8, np.pi / 2])
+@pytest.mark.parametrize("theta", [0.3, 3.0, np.pi])
+def test_heading_measurement_is_exact_for_any_prior_width(
+    heading_sd: float, theta: float
+) -> None:
+    """A measured heading pulls a vague state all the way, not in the wrong direction."""
     config = UKFConfig(
         use_heading_measurement=True,
-        measurement_noise_pos=0.005**2,
         measurement_noise_heading=0.05**2,
         led_distance=LED_D,
-        led_distance_tolerance=0.3,
         adaptive_heading_noise=False,
         state_mode="2d_full",
     )
+    prior = _make_state(theta, heading_var=heading_sd**2)
+    measured = theta + 0.2
 
-    reductions = {}
-    for label, theta in [("far_from_wrap", 0.0), ("at_wrap", float(np.pi))]:
-        prior = _make_state(theta)
-        model = _heading_model_for_theta(theta, config)
-        posterior, _loglik = update_heading(
-            state=prior,
-            heading_model=model,
-            frame_idx=0,
-            observation_is_valid=True,
-            config=config,
-            layout=LAYOUT_2D_FULL,
-        )
-        reductions[label] = _reduction_ratio(prior, posterior)
-
-    # The update should actually reduce variance -- sanity check.
-    assert reductions["far_from_wrap"] < 0.5, (
-        f"Baseline heading update did not reduce variance enough: "
-        f"ratio={reductions['far_from_wrap']:.3f}"
-    )
-    # The reduction at the wrap boundary should match the baseline reduction.
-    # Both runs are zero-innovation scalar Kalman updates with identical R and
-    # P, so the posterior variance ratio is analytically the same value
-    # (R / (R + P) ≈ 0.059 for these parameters); any difference reflects the
-    # wrap-boundary bug in S/P_cross. 0.01 is a generous numerical tolerance.
-    # Without wrap fix, at_wrap ratio ≈ 1.0 (S inflated by ~(2π)², K ≈ 0).
-    assert abs(reductions["at_wrap"] - reductions["far_from_wrap"]) < 0.01, (
-        f"Heading variance reduction differs at wrap boundary: "
-        f"far_from_wrap={reductions['far_from_wrap']:.4f}, "
-        f"at_wrap={reductions['at_wrap']:.4f} "
-        f"(likely missing wrap on sigma-point heading deviations)"
-    )
-
-
-def test_update_heading_posterior_finite_at_wrap():
-    """Posterior mean and covariance must be finite at the wrap boundary."""
-    config = UKFConfig(
-        use_heading_measurement=True,
-        measurement_noise_pos=0.005**2,
-        measurement_noise_heading=0.05**2,
-        led_distance=LED_D,
-        led_distance_tolerance=0.3,
-        state_mode="2d_full",
-    )
-    prior = _make_state(float(np.pi))
-    model = _heading_model_for_theta(float(np.pi), config)
-    posterior, _ = update_heading(
+    posterior, *_ = update_heading(
         state=prior,
-        heading_model=model,
+        heading_model=_heading_model_for_theta(measured, config),
         frame_idx=0,
         observation_is_valid=True,
-        config=config,
         layout=LAYOUT_2D_FULL,
     )
-    assert np.all(np.isfinite(np.asarray(posterior.mean)))
-    assert np.all(np.isfinite(np.asarray(posterior.cov)))
-    theta_post = float(posterior.mean[H_IDX])
-    assert -np.pi - 1e-6 <= theta_post <= np.pi + 1e-6
+
+    gain = heading_sd**2 / (heading_sd**2 + 0.05**2)
+    error = wrap_angle(posterior.mean[H_IDX] - (theta + gain * 0.2))
+    np.testing.assert_allclose(error, 0.0, atol=1e-4)
+    np.testing.assert_allclose(
+        posterior.cov[H_IDX, H_IDX], (1 - gain) * heading_sd**2, rtol=1e-2
+    )
+    assert abs(posterior.mean[H_IDX]) <= np.pi + 1e-6
+
+
+@pytest.mark.parametrize("make_config", [UKFConfig, UKFConfig.aggressive])
+@pytest.mark.parametrize("theta", [0.3, 3.0])
+def test_prediction_keeps_a_wide_heading_uncertainty(make_config, theta: float) -> None:
+    """Heading adds up linearly, so predicting must not shrink or shift it."""
+    config = make_config(state_mode="2d_full")
+    rate, dt = 1.0, 0.005
+    prior = _make_state(theta, heading_var=(np.pi / 2) ** 2)
+
+    predicted = predict_step(
+        prior, jnp.array([rate, 0.0, 0.0]), dt, config, layout=LAYOUT_2D_FULL
+    )
+
+    error = wrap_angle(predicted.mean[H_IDX] - (theta + rate * dt))
+    np.testing.assert_allclose(error, 0.0, atol=1e-4)
+    np.testing.assert_allclose(
+        predicted.cov[H_IDX, H_IDX], prior.cov[H_IDX, H_IDX], rtol=1e-3
+    )
+    assert abs(float(predicted.mean[H_IDX])) <= np.pi
+
+
+def test_first_led_pair_sets_the_heading() -> None:
+    """The first frame settles a vague starting heading in the whole filter."""
+    n_cam, heading = 10, 2.5
+    led1, led2 = _leds_for_heading(heading)
+    t_imu = np.arange(80) / 200.0
+    result = unscented_kalman_filter(
+        UKFConfig(state_mode="2d_full", led_distance=LED_D),
+        t_imu,
+        np.zeros((t_imu.size, 3)),
+        np.arange(n_cam) / 30.0,
+        np.tile(led1, (n_cam, 1)),
+        np.tile(led2, (n_cam, 1)),
+        np.ones(n_cam, dtype=bool),
+        initial_state=_make_state(heading - 0.4, heading_var=0.8**2),
+    )
+    errors = wrap_angle(result.filtered_means[:, H_IDX] - heading)
+    assert np.max(np.abs(np.asarray(errors))) < 0.05
 
 
 # =============================================================================
@@ -195,17 +176,10 @@ def test_update_heading_posterior_finite_at_wrap():
 
 
 def test_update_step_heading_reduction_independent_of_wrap():
-    """No-regression guard: camera update is wrap-safe by construction.
+    """The camera update reduces heading variance equally at 0 and at ±π.
 
-    An external review suggested that ``state_deviations = sigmas - m_in`` in
-    the camera update's cross-covariance might inflate at the wrap boundary.
-    In reality, ``sigmas`` are generated algebraically from ``m_in`` via
-    ``compute_sigma_points`` (no wrapping), so ``sigmas[:, h_idx] - m_in[h_idx]``
-    is exactly the sigma-point offset with no wrap discontinuity possible.
-
-    This test would only start failing if someone later introduced a code path
-    that wraps ``m_in`` or ``sigmas`` inconsistently between generation and the
-    cross-cov computation.
+    Sigma points are the mean plus an offset, never wrapped, so their deviations
+    from the mean are true angles wherever the heading is.
     """
     config = UKFConfig(
         use_heading_measurement=False,  # only camera update here
@@ -239,34 +213,28 @@ def test_update_step_heading_reduction_independent_of_wrap():
         f"Camera-update heading reduction differs at wrap boundary: "
         f"far={reductions['far_from_wrap']:.4f}, "
         f"wrap={reductions['at_wrap']:.4f} "
-        f"(likely missing wrap on state_deviations[:, h_idx] in cross-cov)"
+        f"(sigma points or their mean wrapped before taking deviations?)"
     )
 
 
 # =============================================================================
-# Smoother: circular mean + wrapped deviations
+# Smoother
 # =============================================================================
 
 
 @pytest.mark.slow
 def test_sigma_smoother_matches_filter_near_wrap_boundary():
-    """No-regression guard: sigma-point smoother is wrap-safe by construction.
+    """The sigma-point smoother stays accurate where the heading crosses ±π.
 
-    An external review suggested the smoother's ``predict_between_frames_sigma``
-    might corrupt covariance at heading wrap crossings because it uses
-    arithmetic mean rather than circular mean. In reality, ``dynamics_function``
-    in filter_common.py integrates heading without applying ``wrap_angle``, so
-    ``sigmas_prop`` and the arithmetic ``m_pred`` stay in the same unwrapped
-    numeric space and deviations remain consistent. The only place the smoother
-    needs to wrap is the cross-boundary residual ``smoothed_mean_next - m_pred``
-    at offline.py:487, which is already wrapped.
+    The dynamics do not wrap the heading, so sigma points and their mean stay
+    comparable. Only the residual to the next frame and the smoothed mean are
+    wrapped.
 
     This test runs a full forward+backward pass on a circular trajectory (which
     crosses ±π many times) and asserts smoother output is finite, not worse
     than the filter, and variance does not blow up. It would start failing if
     someone later introduced a path that wraps mean or sigmas inconsistently.
     """
-    from trodestrack.models.ukf import unscented_kalman_filter
     from trodestrack.runtime.offline import sigma_point_smoother
     from trodestrack.sim.simple import SimpleSimConfig, simulate_circular
     from trodestrack.sim.utils import interp_angle

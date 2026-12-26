@@ -49,7 +49,10 @@ from trodestrack.cli.utils import (
 )
 from trodestrack.io import write_session_diagnostics
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
-from trodestrack.models.filter_common import FilterCoreConfig
+from trodestrack.models.filter_common import (
+    UNMEASURED_TURN_NOISE,
+    FilterCoreConfig,
+)
 from trodestrack.models.state_layout import STATE_MODES
 from trodestrack.runtime.offline import rts_smoother
 
@@ -184,7 +187,7 @@ producing lower-variance trajectories than forward filtering alone.
         "--process-noise-heading",
         type=float,
         default=None,
-        help=f"Heading process noise (default: {_FILTER_DEFAULTS.process_noise_heading:.2e} rad²/s)",
+        help=f"Heading process noise (default: {_FILTER_DEFAULTS.heading_noise:.2e} rad²/s, or {UNMEASURED_TURN_NOISE:.2e} for vision_only)",
     )
     filter_group.add_argument(
         "--process-noise-gyro-bias",
@@ -487,7 +490,7 @@ def run_smooth(args: argparse.Namespace) -> None:
         f.write("Filter Configuration (effective values):\n")
         f.write(f"  Process noise (pos): {ekf_config.process_noise_pos}\n")
         f.write(f"  Process noise (vel): {ekf_config.process_noise_vel}\n")
-        f.write(f"  Process noise (heading): {ekf_config.process_noise_heading}\n")
+        f.write(f"  Process noise (heading): {ekf_config.heading_noise}\n")
         f.write(f"  Process noise (gyro bias): {ekf_config.process_noise_gyro_bias}\n")
         f.write(
             f"  Process noise (accel bias): {ekf_config.process_noise_accel_bias}\n"

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from trodestrack import main
 
@@ -114,6 +115,64 @@ def test_filter_config_writes_filter_outputs(tmp_path: Path) -> None:
     assert filtered.shape == (16, 5)
     assert (output_dir / "session_diagnostics.json").exists()
     assert not (output_dir / "smoothed_means.txt").exists()
+
+
+def test_filter_config_uses_the_time_of_a_ttl_event(tmp_path: Path) -> None:
+    """A beam crossed just after a frame belongs near that frame, not the next one."""
+    t_cam = np.arange(50) / 25.0
+    t_imu = np.arange(400) / 200.0
+    x = 1.0 * t_cam
+    event_frame = 40
+    t_event = t_cam[event_frame - 1] + 0.002
+    visible = np.ones(t_cam.size, dtype=int)
+    visible[event_frame - 5 : event_frame + 1] = 0
+    arrays = {
+        "imu_timestamps": t_imu,
+        "imu_measurements": np.zeros((t_imu.size, 3)),
+        "camera_timestamps": t_cam,
+        "led1_positions": np.column_stack([x - 0.02, np.zeros_like(x)]),
+        "led2_positions": np.column_stack([x + 0.02, np.zeros_like(x)]),
+        "camera_mask": visible,
+    }
+    for name, values in arrays.items():
+        np.savetxt(tmp_path / f"{name}.txt", values)
+    pd.DataFrame({"time": [t_event], "source_id": [1], "edge": ["fall"]}).to_parquet(
+        tmp_path / "events.parquet"
+    )
+    beam_x = float(t_event)  # the animal walks at 1 m/s
+    config_path = tmp_path / "events.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "inputs": {
+                    "format": "prepared_arrays",
+                    **{name: f"{name}.txt" for name in arrays},
+                },
+                "filter": {"state_mode": "2d_full", "process_noise_vel": 1.0},
+                "ttl_events": {
+                    "events_file": "events.parquet",
+                    "beams": [
+                        {
+                            "id": 1,
+                            "emitter": [beam_x, -0.1],
+                            "receiver": [beam_x, 0.1],
+                            "sigma_perp_m": 0.005,
+                        }
+                    ],
+                },
+                "outputs": {"output_dir": "out"},
+            }
+        )
+    )
+
+    with patch("sys.argv", ["trodestrack", "filter", "--config", str(config_path)]):
+        main()
+
+    saved = np.load(tmp_path / "out" / "filter_outputs.npz")
+    assert saved["filtered_means"][event_frame, 0] == pytest.approx(
+        x[event_frame], abs=0.005
+    )
+    assert saved["event_delays_per_frame"].max() == pytest.approx(0.038, abs=1e-5)
 
 
 def _write_orientation_config(tmp_path: Path, *, command: str) -> tuple[Path, Path]:

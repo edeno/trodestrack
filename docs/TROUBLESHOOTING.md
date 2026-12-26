@@ -125,19 +125,17 @@ Click on your symptom to jump to the solution:
    from trodestrack.models.filter_common import initialize_state
 
    layout = get_layout(cfg.state_mode)
-   dt_cam = float(np.mean(np.diff(sim["t_cam_exp"])))
    state = initialize_state(
        sim["Z_cam_led1"],
        sim["Z_cam_led2"],
        sim["mask_cam"],
-       dt_cam,
        cfg.led_distance,
        layout=layout,
    )
    pos = state.mean[jnp.array(layout.pos_idx)]
    vel = state.mean[jnp.array(layout.vel_idx)]
    print(f"Initial position: {pos}")  # Should be in arena
-   print(f"Initial velocity: {vel}")  # Should be < 2 m/s
+   print(f"Initial velocity: {vel}")  # Always 0; learned from the frames
    ```
 
 #### Solutions
@@ -164,12 +162,10 @@ from trodestrack.models.filter_common import initialize_state
 from trodestrack.models.state_layout import get_layout
 
 layout = get_layout(cfg.state_mode)
-dt_cam = float(np.mean(np.diff(sim["t_cam_exp"])))
 state = initialize_state(
     sim["Z_cam_led1"],
     sim["Z_cam_led2"],
     sim["mask_cam"],
-    dt_cam,
     cfg.led_distance,
     layout=layout,
 )
@@ -218,7 +214,7 @@ cfg = EKFConfig(
 ```python
 cfg = EKFConfig(
     process_noise_pos=5e-5,   # Decrease from 1e-4 (current default)
-    process_noise_vel=2.5e-3  # Decrease from 5e-3 (current default)
+    process_noise_vel=5e-2   # Decrease from 0.1 (current default)
 )
 ```
 
@@ -329,14 +325,15 @@ smoothed = rts_smoother(
 **Option 1: Increase velocity process noise**
 ```python
 cfg = EKFConfig(
-    process_noise_vel=2e-2  # Increase from 5e-3 (current default)
+    process_noise_vel=0.3  # Increase from 0.1 (current default)
 )
 ```
 
 **Option 2: Decrease damping coefficient**
 ```python
 cfg = EKFConfig(
-    damping_coeff=0.1  # Decrease from 0.2 (current default; less friction)
+    damping_coeff=0.1  # Decrease from 0.2 (current default). Only affects modes that
+                       # use the accelerometer for translation
 )
 ```
 
@@ -498,15 +495,7 @@ smoothed = rts_smoother(
 
 **Example:** 5s dropout drift reduces from ~2 m (filter) to ~0.5 m (smoother).
 
-**Option 3: Increase IMU noise densities (if IMU is low quality)**
-```python
-cfg = EKFConfig(
-    imu_gyro_noise_density=5e-4,    # Increase from 0.00017453 (SpikeGadgets default)
-    imu_accel_noise_density=5e-3,   # Increase from 0.00196133 (SpikeGadgets default)
-)
-```
-
-**Option 4: Pre-converge biases before critical period**
+**Option 3: Pre-converge biases before critical period**
 ```python
 # Ensure rat rotates for ≥ 5 seconds before occlusion
 # This allows gyro bias to converge
@@ -548,14 +537,15 @@ cfg = EKFConfig(
 **Option 2: Increase velocity damping**
 ```python
 cfg = EKFConfig(
-    damping_coeff=0.5  # Increase from 0.2 (current default; faster velocity decay)
+    damping_coeff=0.5  # Increase from 0.2 (current default). Only affects modes that
+                       # use the accelerometer for translation
 )
 ```
 
 **Option 3: Decrease velocity process noise**
 ```python
 cfg = EKFConfig(
-    process_noise_vel=2.5e-3  # Decrease from 5e-3 (current default; trust low-velocity model)
+    process_noise_vel=5e-2  # Decrease from 0.1 (current default; trust low-velocity model)
 )
 ```
 
@@ -586,7 +576,7 @@ cfg = EKFConfig(
 ```python
 cfg = EKFConfig(
     process_noise_pos=5e-5,   # Decrease from 1e-4 (current default)
-    process_noise_vel=2.5e-3  # Decrease from 5e-3 (current default)
+    process_noise_vel=5e-2   # Decrease from 0.1 (current default)
 )
 ```
 
@@ -727,10 +717,9 @@ See **[Filter Tuning](tuning.md)** for detailed parameter tuning guidance.
    from trodestrack.models.state_layout import get_layout
 
    layout = get_layout(cfg.state_mode)
-   dt_cam = float(np.mean(np.diff(sim["t_cam_exp"])))
    state0 = initialize_state(
        sim["Z_cam_led1"], sim["Z_cam_led2"], sim["mask_cam"],
-       dt_cam, cfg.led_distance, layout=layout,
+       cfg.led_distance, layout=layout,
    )
    P0 = np.asarray(state0.cov)
    # NaN in covariance indicates numerical instability
@@ -760,7 +749,7 @@ sim['mask_cam'][both_invalid] = False
 ```python
 # Joseph-form covariance updates (already enabled by default)
 # If still unstable, increase regularization:
-# (Not exposed in config, but internal diagonal_boost=1e-9)
+# (Not exposed in config: psd_solve increases each diagonal entry by a fraction of 1e-6)
 ```
 
 **Option 3: Check for division by zero**
@@ -801,21 +790,22 @@ if cfg.led_distance is not None:
 #### Diagnostic Steps
 
 ```python
-# Check for saturation (depends on sensor range)
+# Check for saturation. The limit is 32767 times the scale set in the config:
 gyro_max = np.abs(sim['U_imu'][:, 0]).max()
 accel_max = np.abs(sim['U_imu'][:, 1:3]).max()
-print(f"Max gyro: {gyro_max:.2f} rad/s")   # Typical limit: 2000°/s = 35 rad/s
-print(f"Max accel: {accel_max:.2f} m/s²")  # Typical limit: 16g = 157 m/s²
+print(f"Max gyro: {gyro_max:.2f} rad/s")   # 0.070 °/s per LSB: 40 rad/s; 0.0153: 8.7 rad/s
+print(f"Max accel: {accel_max:.2f} m/s²")  # 0.000061 g per LSB: 2 g = 19.6 m/s²
 ```
 
 #### Solutions
 
 1. **Use higher-range IMU** (hardware change)
-2. **Increase IMU noise densities to model uncertainty:**
+2. **Increase the process noise**, which is what covers motion the IMU misses. The IMU
+   noise densities are too small beside it to matter:
    ```python
    cfg = EKFConfig(
-       imu_gyro_noise_density=0.001,    # 10× increase
-       imu_accel_noise_density=0.05     # 10× increase
+       process_noise_heading=0.1,     # 10× increase, for a clipped gyro
+       process_noise_vel=0.5,         # 5× increase, for a clipped accelerometer
    )
    ```
 

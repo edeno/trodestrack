@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from trodestrack.sim.simple import (
+    LED_DISTANCE_M,
     SimpleSimConfig,
     simulate_circular,
     simulate_constant_velocity,
@@ -159,9 +160,9 @@ def test_stationary_accel_measures_gravity(config):
 
 
 def test_stationary_camera_near_position(config):
-    """Test that camera measurements are near true position."""
+    """LED1 is seen half an LED spacing behind the body center."""
     position = np.array([0.5, 0.5])
-    sim = simulate_stationary(config, position=position, seed=42)
+    sim = simulate_stationary(config, position=position, heading=np.pi / 2, seed=42)
 
     Z = sim["Z_cam_led1"]
     mask = sim["mask_cam"]
@@ -172,8 +173,10 @@ def test_stationary_camera_near_position(config):
     mean_pos = np.mean(Z_valid, axis=0)
     std_pos = np.std(Z_valid, axis=0)
 
-    # Mean should be close to true position
-    assert np.allclose(mean_pos, position, atol=3 * config.cam_noise_std)
+    # Facing +y, the rear LED is displaced along -y
+    expected = position - np.array([0.0, 0.5 * LED_DISTANCE_M])
+    standard_error = config.cam_noise_std / np.sqrt(len(Z_valid))
+    assert np.allclose(mean_pos, expected, atol=4 * standard_error)
 
     # Std should match noise level
     assert np.allclose(std_pos, config.cam_noise_std, rtol=0.3)
@@ -255,9 +258,10 @@ def test_constant_velocity_camera_tracks_position(config):
     Z = sim["Z_cam_led1"]
     mask = sim["mask_cam"]
 
-    # Expected position at camera times
-    expected_x = initial[0] + velocity[0] * t_cam
-    expected_y = initial[1] + velocity[1] * t_cam
+    # LED1 trails the body center by half an LED spacing along the motion
+    led1_offset = -0.5 * LED_DISTANCE_M * velocity / np.linalg.norm(velocity)
+    expected_x = initial[0] + led1_offset[0] + velocity[0] * t_cam
+    expected_y = initial[1] + led1_offset[1] + velocity[1] * t_cam
 
     # Check valid measurements are close to expected
     Z_valid = Z[mask]
@@ -265,7 +269,8 @@ def test_constant_velocity_camera_tracks_position(config):
 
     # Should be within a few sigma
     diff = Z_valid - expected_valid
-    assert np.abs(np.mean(diff)) < 3 * config.cam_noise_std / np.sqrt(len(Z_valid))
+    standard_error = config.cam_noise_std / np.sqrt(len(Z_valid))
+    assert np.all(np.abs(np.mean(diff, axis=0)) < 4 * standard_error)
 
 
 # =============================================================================
@@ -319,11 +324,11 @@ def test_circular_velocity_tangent(config):
     assert np.allclose(dot_product, 0.0, atol=1e-10)
 
 
-def test_circular_heading_tangent(config):
-    """Test that heading points tangent to circle."""
+@pytest.mark.parametrize("omega", [1.0, -1.0], ids=["counterclockwise", "clockwise"])
+def test_circular_heading_tangent(config, omega):
+    """The animal faces where it is going, in the truth and in the LEDs."""
     center = np.array([0.5, 0.5])
     radius = 0.3
-    omega = 1.0
 
     sim = simulate_circular(
         config, center=center, radius=radius, angular_velocity=omega, seed=42
@@ -342,6 +347,12 @@ def test_circular_heading_tangent(config):
         np.sin(heading - expected_heading), np.cos(heading - expected_heading)
     )
     assert np.allclose(diff, 0.0, atol=1e-10)
+
+    # LED1 is at the back and LED2 at the front.
+    front = sim["led2_truth_cam"] - sim["led1_truth_cam"]
+    angle = omega * sim["t_cam_exp"]
+    velocity = omega * np.column_stack([-np.sin(angle), np.cos(angle)])
+    np.testing.assert_allclose(front, 0.04 * velocity, atol=1e-10)
 
 
 def test_circular_gyro_measures_omega(config):

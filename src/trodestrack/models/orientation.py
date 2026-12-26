@@ -50,13 +50,16 @@ class OrientationEstimatorConfig:
         Fraction of LED-heading yaw error applied at each camera-updated IMU
         sample.
     camera_yaw_bias_correction_gain : float, default 0.02
-        Integral correction gain for yaw gyro bias from LED-heading error.
+        Integral gain (1/s²) for the gyro bias about the vertical. The bias changes by
+        gain × yaw error × time since the last LED heading, but never by more than
+        would explain the whole error.
     initial_gyro_bias_rad_s : NDArray | None, default None
         Optional initial gyro bias, shape ``(3,)``. If omitted, the estimator
         starts from zero bias to avoid treating real slow rotations as bias.
     initial_quaternion : NDArray | None, default None
         Optional initial body-to-world quaternion in scalar-first
-        ``[qw, qx, qy, qz]`` order.
+        ``[qw, qx, qy, qz]`` order. If omitted, the yaw starts at zero and is set to
+        the first LED heading.
     """
 
     gravity_m_s2: float = 9.80665
@@ -243,7 +246,7 @@ def estimate_orientation(
         else np.asarray(camera.heading, dtype=float)
     )
     quats, gyro_biases, camera_yaw_update_mask = _orientation_scan_core_jit(
-        jnp.asarray(t_arr),
+        jnp.asarray(np.diff(t_arr)),  # in float64: float32 cannot resolve Unix time
         jnp.asarray(gyro_arr),
         jnp.asarray(accel_arr),
         jnp.asarray(gravity_mask),
@@ -255,6 +258,7 @@ def estimate_orientation(
         jnp.asarray(cfg.accel_bias_correction_gain),
         jnp.asarray(cfg.camera_yaw_correction_gain),
         jnp.asarray(cfg.camera_yaw_bias_correction_gain),
+        jnp.asarray(cfg.initial_quaternion is not None),
     )
 
     quats = np.asarray(quats, dtype=float)
@@ -297,7 +301,7 @@ def _wrap_angle_jax(angle: jnp.ndarray) -> jnp.ndarray:
 
 
 def _orientation_scan_core(
-    t_imu: jnp.ndarray,
+    dt_imu: jnp.ndarray,
     gyro_xyz: jnp.ndarray,
     accel_xyz: jnp.ndarray,
     gravity_update_mask: jnp.ndarray,
@@ -309,19 +313,21 @@ def _orientation_scan_core(
     accel_bias_correction_gain: jnp.ndarray,
     camera_yaw_correction_gain: jnp.ndarray,
     camera_yaw_bias_correction_gain: jnp.ndarray,
+    initial_yaw_is_known: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Run the orientation estimator recurrence with ``lax.scan``."""
 
     # Stationary accelerometer specific force points along +z in the world
     # frame (sensor reads +g at rest with level mounting), matching
     # imu_gravity_body=(0, 0, +g) used by the EKF dynamics path.
-    gravity_unit_world = jnp.array([0.0, 0.0, 1.0], dtype=t_imu.dtype)
-    q0 = _canonicalize_quaternion(initial_quaternion.astype(t_imu.dtype))
-    bias0 = initial_gyro_bias.astype(t_imu.dtype)
+    gravity_unit_world = jnp.array([0.0, 0.0, 1.0], dtype=dt_imu.dtype)
+    q0 = _canonicalize_quaternion(initial_quaternion.astype(dt_imu.dtype))
+    bias0 = initial_gyro_bias.astype(dt_imu.dtype)
 
     def step(carry, inputs):
-        q, gyro_bias = carry
+        q, gyro_bias, since_camera, yaw_is_known = carry
         dt, gyro_prev, accel_now, use_gravity, heading_now, use_camera = inputs
+        since_camera = since_camera + dt
 
         omega = gyro_prev - gyro_bias
         q_pred = _canonicalize_quaternion(integrate_body_gyro(q, omega, dt))
@@ -355,14 +361,22 @@ def _orientation_scan_core(
             q_in, bias_in = state
             yaw = quaternion_to_yaw(q_in)
             yaw_error = _wrap_angle_jax(heading_now - yaw)
-            yaw_delta = camera_yaw_correction_gain * yaw_error
+            # The first heading replaces an arbitrary yaw, which says nothing about drift
+            yaw_gain = jnp.where(yaw_is_known, camera_yaw_correction_gain, 1.0)
+            yaw_delta = yaw_gain * yaw_error
             delta_q = quaternion_from_rotation_vector(
                 jnp.array([0.0, 0.0, yaw_delta], dtype=q_in.dtype)
             )
             q_out = _canonicalize_quaternion(quaternion_multiply(delta_q, q_in))
-            bias_out = bias_in.at[2].add(
-                -camera_yaw_bias_correction_gain * yaw_error * dt
+            # The error built up since the last camera frame, over many IMU samples.
+            # After a long gap the gain alone would overshoot, so never correct by
+            # more than the bias that explains the whole error.
+            bias_step = yaw_is_known * jnp.minimum(
+                camera_yaw_bias_correction_gain * since_camera, 1.0 / since_camera
             )
+            # Yaw is a turn about the vertical, which a tilted sensor spreads over its axes.
+            vertical_body = rotate_vector_world_to_body(q_out, gravity_unit_world)
+            bias_out = bias_in - bias_step * yaw_error * vertical_body
             return q_out, bias_out
 
         q_next, bias_next = lax.cond(
@@ -371,19 +385,21 @@ def _orientation_scan_core(
             lambda state: state,
             (q_gravity, bias_gravity),
         )
-        return (q_next, bias_next), (q_next, bias_next, use_camera)
+        since_camera = jnp.where(use_camera, 0.0, since_camera)
+        carry = (q_next, bias_next, since_camera, yaw_is_known | use_camera)
+        return carry, (q_next, bias_next, use_camera)
 
     scan_inputs = (
-        jnp.diff(t_imu),
+        dt_imu,
         gyro_xyz[:-1],
         accel_xyz[1:],
         gravity_update_mask[1:],
         camera_heading[1:],
         valid_camera_heading[1:],
     )
-    (_, _), (quats_tail, biases_tail, camera_tail) = lax.scan(
+    _, (quats_tail, biases_tail, camera_tail) = lax.scan(
         step,
-        (q0, bias0),
+        (q0, bias0, jnp.zeros((), dtype=dt_imu.dtype), initial_yaw_is_known),
         scan_inputs,
     )
     quats = jnp.concatenate([q0[None, :], quats_tail], axis=0)

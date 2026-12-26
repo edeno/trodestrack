@@ -3,6 +3,13 @@ import numpy as np
 import pytest
 
 from trodestrack.models.ekf import EKFConfig
+from trodestrack.models.filter_common import initialize_state
+from trodestrack.models.process_noise import assemble_Q
+from trodestrack.models.quaternion import (
+    quaternion_from_rotation_vector,
+    quaternion_multiply,
+)
+from trodestrack.models.state_layout import get_layout
 
 
 def reference_Q(
@@ -23,7 +30,7 @@ def reference_Q(
     q_py = jnp.asarray(cfg.process_noise_pos * dt, dtype=dtype)
     q_vx = jnp.asarray(cfg.process_noise_vel * dt, dtype=dtype)
     q_vy = jnp.asarray(cfg.process_noise_vel * dt, dtype=dtype)
-    q_th = jnp.asarray(cfg.process_noise_heading * dt, dtype=dtype)
+    q_th = jnp.asarray(cfg.heading_noise * dt, dtype=dtype)
     q_bg = jnp.asarray(cfg.process_noise_gyro_bias * dt, dtype=dtype)
     q_bax = jnp.asarray(cfg.process_noise_accel_bias * dt, dtype=dtype)
     q_bay = jnp.asarray(cfg.process_noise_accel_bias * dt, dtype=dtype)
@@ -69,8 +76,6 @@ def reference_Q(
 
 
 def test_assemble_Q_matches_reference_when_vision_present():
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=True,
         reduce_imu_noise_during_blackout=True,
@@ -87,8 +92,6 @@ def test_assemble_Q_matches_reference_when_vision_present():
 
 
 def test_assemble_Q_matches_reference_in_blackout_with_bias_freeze():
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=True,
         reduce_imu_noise_during_blackout=True,
@@ -110,8 +113,6 @@ def test_assemble_Q_matches_reference_in_blackout_with_bias_freeze():
 
 
 def test_assemble_Q_zeroes_bias_blocks_when_freeze_enabled():
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         freeze_bias_during_blackout=True,
         adaptive_q_during_dropout=False,
@@ -188,8 +189,6 @@ def test_input_noise_cov_matches_density_to_sample_std():
 
 def test_assemble_Q_14d_quaternion_mode_uses_gyro_noise_density():
     """Quaternion Q should not ignore full-gyro input noise."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg_low = EKFConfig(
         state_mode="2d_cam_6dof_imu_orientation",
         imu_gyro_noise_density=1e-6,
@@ -215,8 +214,6 @@ def test_assemble_Q_14d_quaternion_mode_uses_gyro_noise_density():
 
 def test_assemble_Q_14d_accel_translation_uses_accel_noise_density():
     """Experimental accel translation should include accel input noise in Q."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg_low = EKFConfig(
         state_mode="2d_cam_6dof_imu_orientation",
         enable_experimental_accel_translation=True,
@@ -243,8 +240,6 @@ def test_assemble_Q_14d_accel_translation_uses_accel_noise_density():
 
 def test_assemble_Q_16d_3d_mode_maps_accel_noise_to_z_velocity():
     """Full 3D mode should include z accel input noise in Q."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg_low = EKFConfig(
         state_mode="3d_cam_6dof_imu",
         enable_experimental_accel_translation=True,
@@ -272,8 +267,6 @@ def test_assemble_Q_16d_3d_mode_maps_accel_noise_to_z_velocity():
 
 def test_assemble_Q_for_10d_state_with_3d_accel():
     """Test assemble_Q() with 10D state (2D pos + 3D vel + 3D accel bias)."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
@@ -303,8 +296,6 @@ def test_assemble_Q_for_10d_state_with_3d_accel():
 
 def test_assemble_Q_10d_with_blackout_scaling():
     """Test that 10D state respects blackout scaling for all 3 accel bias terms."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=True,
         dropout_q_pos_multiplier=10.0,
@@ -338,8 +329,6 @@ def test_assemble_Q_10d_with_blackout_scaling():
 
 def test_assemble_Q_10d_freezes_all_biases_during_blackout():
     """Test that freeze_bias_during_blackout zeros all 4 bias terms in 10D state."""
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         freeze_bias_during_blackout=True,
         adaptive_q_during_dropout=False,
@@ -383,8 +372,6 @@ def _assert_symmetric_psd(Q: jnp.ndarray, atol: float = 1e-6) -> None:
 def test_assemble_Q_symmetric_and_psd(
     n: int, state_mode: str, has_vision: bool
 ) -> None:
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(state_mode=state_mode)
     Q = assemble_Q(
         cfg, theta=0.7, dt=0.005, n=n, has_vision=has_vision, dtype=jnp.float32
@@ -402,8 +389,6 @@ def test_assemble_Q_scales_linearly_with_dt_when_imu_noise_off() -> None:
     so we suppress it via tiny gyro/accel densities to isolate the
     process diffusion term.
     """
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
@@ -429,8 +414,6 @@ def test_assemble_Q_scales_linearly_with_dt_when_imu_noise_off() -> None:
 @pytest.mark.parametrize("which", ["gyro", "accel"])
 def test_assemble_Q_monotonic_in_imu_noise_density(which: str) -> None:
     """Doubling an IMU noise density must not decrease the corresponding Q block."""
-    from trodestrack.models.process_noise import assemble_Q
-
     kwargs_low = {"imu_gyro_noise_density": 1e-3, "imu_accel_noise_density": 1e-3}
     kwargs_high = dict(kwargs_low)
     if which == "gyro":
@@ -477,8 +460,6 @@ def test_assemble_Q_rotation_invariant_for_diagonal_process_terms() -> None:
     theta. With IMU input noise suppressed, Q should be identical across
     theta values.
     """
-    from trodestrack.models.process_noise import assemble_Q
-
     cfg = EKFConfig(
         adaptive_q_during_dropout=False,
         reduce_imu_noise_during_blackout=False,
@@ -497,3 +478,50 @@ def test_assemble_Q_rotation_invariant_for_diagonal_process_terms() -> None:
 
     assert jnp.allclose(Q0, Q_pi4, atol=1e-8)
     assert jnp.allclose(Q0, Q_pi, atol=1e-8)
+
+
+def _angle_variances(quat_cov: jnp.ndarray, quat: jnp.ndarray) -> np.ndarray:
+    """Variance of small rotations about x, y, z of the world, ``(3,)``."""
+    to_angle = []
+    for axis in np.eye(3):
+        tangent = quaternion_multiply(jnp.array([0.0, *axis]), quat)
+        to_angle.append(2.0 * np.asarray(tangent))
+    jacobian = np.stack(to_angle)
+    return np.diag(jacobian @ np.asarray(quat_cov) @ jacobian.T)
+
+
+@pytest.mark.parametrize(
+    "state_mode", ["2d_cam_6dof_imu_orientation", "3d_cam_6dof_imu"]
+)
+@pytest.mark.parametrize("yaw", [0.0, 1.0, np.pi])
+def test_quaternion_noise_equals_the_configured_angle_noise(
+    state_mode: str, yaw: float
+) -> None:
+    """Both heading settings mean the same in quaternion and scalar-heading modes."""
+    config = EKFConfig(
+        state_mode=state_mode, process_noise_heading=2e-3, imu_gyro_noise_density=0.1
+    )
+    layout = get_layout(state_mode)
+    quat = quaternion_from_rotation_vector(jnp.array([0.0, 0.0, yaw]))
+    idx = np.array(layout.heading_idx)
+    dt = 0.01
+
+    Q = assemble_Q(
+        config, yaw, dt, layout.n, has_vision=True, orientation_quaternion=quat
+    )
+
+    np.testing.assert_allclose(
+        _angle_variances(Q[np.ix_(idx, idx)], quat), (2e-3 + 0.1**2) * dt, rtol=1e-3
+    )
+
+
+@pytest.mark.parametrize("heading", [0.0, 2.0, np.pi])
+def test_quaternion_start_is_as_uncertain_as_scalar_heading(heading: float) -> None:
+    layout = get_layout("2d_cam_6dof_imu_orientation")
+    half = 0.02 * jnp.array([[np.cos(heading), np.sin(heading)]])
+    state = initialize_state(-half, half, jnp.ones(1, dtype=bool), layout=layout)
+
+    idx = np.array(layout.heading_idx)
+    roll_pitch_yaw = _angle_variances(state.cov[np.ix_(idx, idx)], state.mean[idx])
+    np.testing.assert_allclose(roll_pitch_yaw[2], (np.pi / 4) ** 2, rtol=1e-3)
+    np.testing.assert_allclose(roll_pitch_yaw[:2], 0.35**2, rtol=1e-3)

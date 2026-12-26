@@ -90,6 +90,9 @@ def prepare_config_filter_run(args: argparse.Namespace) -> ConfigFilterRun:
         event_indices_per_frame=(
             session.events.indices_per_frame if session.events is not None else None
         ),
+        event_delays_per_frame=(
+            session.events.delays_per_frame if session.events is not None else None
+        ),
     )
     # ``run_real_data_safety_check`` can raise *before* returning a
     # ``SafetyReport`` (e.g. no finite dual-LED frame, or no finite
@@ -143,6 +146,9 @@ def print_config_session_summary(
                 "  LED identity warning: initial_state='auto' cannot determine "
                 "a whole-session front/back label convention."
             )
+    clock_check = session.diagnostics.get("imu_clock_check")
+    if clock_check is not None:
+        print(f"  Warning: {clock_check}")
     ttl_diag = session.diagnostics.get("ttl_events")
     if isinstance(ttl_diag, dict):
         print(
@@ -204,6 +210,7 @@ def save_filter_outputs(run: ConfigFilterRun) -> None:
         bundle["event_source_anchors"] = run.session.events.anchors
         bundle["event_source_covariances"] = run.session.events.covariances
         bundle["event_indices_per_frame"] = run.session.events.indices_per_frame
+        bundle["event_delays_per_frame"] = run.session.events.delays_per_frame
         ttl_diag = run.session.diagnostics.get("ttl_events")
         if isinstance(ttl_diag, dict):
             bundle["event_source_ids"] = np.asarray(
@@ -239,7 +246,7 @@ def write_config_metadata(
         f.write(f"  State mode: {run.ekf_config.state_mode}\n")
         f.write(f"  Process noise (pos): {run.ekf_config.process_noise_pos}\n")
         f.write(f"  Process noise (vel): {run.ekf_config.process_noise_vel}\n")
-        f.write(f"  Process noise (heading): {run.ekf_config.process_noise_heading}\n")
+        f.write(f"  Process noise (heading): {run.ekf_config.heading_noise}\n")
         f.write(
             f"  Process noise (gyro bias): {run.ekf_config.process_noise_gyro_bias}\n"
         )

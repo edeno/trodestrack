@@ -5,7 +5,6 @@ This module implements reusable update functions for EKF and UKF implementations
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import jax
@@ -19,13 +18,16 @@ from trodestrack.models.filter_common import (
     apply_lifted_inverse,
     chi2_threshold,
     compute_nis_and_loglik,
+    joseph_update,
     make_led_selector,
+    normalize_state_orientation,
     psd_solve,
     symmetrize,
 )
 
 if TYPE_CHECKING:
     from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
+    from trodestrack.models.state_layout import StateLayout
 
 
 def ekf_projected_update(
@@ -348,6 +350,93 @@ def ukf_projected_update(
     return FilterState(mean=m_posterior, cov=P_posterior), nis, log_likelihood
 
 
+def update_heading(
+    state: FilterState,
+    heading_model: HeadingPseudoModel,
+    frame_idx: int,
+    observation_is_valid: bool | jnp.ndarray,
+    *,
+    layout: StateLayout,
+) -> tuple[FilterState, jnp.ndarray]:
+    """Apply 1D heading pseudo-measurement update using heading model.
+
+    Parameters
+    ----------
+    state : FilterState
+        Current state (after position update).
+    heading_model : HeadingPseudoModel
+        Heading measurement model with preallocated frame data.
+    frame_idx : int
+        Current frame index.
+    observation_is_valid : bool | jnp.ndarray
+        Camera validity flag (False skips update entirely).
+    layout : StateLayout
+        State index mapping.
+
+    Returns
+    -------
+    state : FilterState
+        Updated state.
+    log_likelihood : jnp.ndarray
+        Heading measurement log-likelihood (scalar), zero if not updated.
+
+    Notes
+    -----
+    Invalid heading geometry is skipped exactly. Large-R gating alone is not a
+    no-op when heading covariance is large.
+    """
+    observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
+
+    def no_update(state_in: FilterState) -> tuple[FilterState, jnp.ndarray]:
+        return state_in, jnp.array(0.0, dtype=state_in.mean.dtype)
+
+    def do_update(state_in: FilterState) -> tuple[FilterState, jnp.ndarray]:
+        use_heading = heading_model.use_measurement(frame_idx)
+
+        def apply_update(state_valid: FilterState) -> tuple[FilterState, jnp.ndarray]:
+            m, P = state_valid.mean, state_valid.cov
+
+            # Get heading prediction from model
+            h_pred_vec = heading_model.predict(m)  # (1,)
+
+            # Get innovation from model (already angle-wrapped)
+            innovation_vec = heading_model.innovation(frame_idx, h_pred_vec)  # (1,)
+            innov = innovation_vec[0]
+
+            # Get measurement covariance from model
+            R_mat = heading_model.meas_cov(frame_idx)  # (1, 1)
+
+            # Get Jacobian from model
+            H = heading_model.jacobian(m)  # (1, n)
+
+            # Innovation covariance (1x1 matrix)
+            S = H @ P @ H.T + R_mat
+
+            # Kalman gain (n, 1)
+            K = psd_solve(S, H @ P).T
+
+            # Mean update
+            m_upd = m + (K @ jnp.array([[innov]])).ravel()
+
+            # Wrap scalar heading or normalize quaternion after update
+            m_upd = normalize_state_orientation(m_upd, layout)
+
+            # Covariance update using Joseph form
+            P_upd = joseph_update(P, K, H, R_mat)
+
+            # Log-likelihood
+            S_scalar = S[0, 0]
+            log_lik = -0.5 * (
+                jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + innov**2 / S_scalar
+            )
+
+            return FilterState(m_upd, P_upd), log_lik
+
+        return lax.cond(use_heading, apply_update, no_update, state_in)
+
+    return lax.cond(observation_flag, do_update, no_update, state)
+
+
 def finish_camera_update(
     prior: FilterState,
     updated: FilterState,
@@ -359,8 +448,6 @@ def finish_camera_update(
     both_leds: jnp.ndarray,
     heading_model: HeadingPseudoModel | None,
     frame_idx: int,
-    update_heading: Callable[..., tuple[FilterState, jnp.ndarray]],
-    knows_heading: bool | jnp.ndarray = True,
 ) -> tuple[FilterState, jnp.ndarray, FrameRejection]:
     """Judge a position update, then judge and add the heading of the LED pair.
 
@@ -388,10 +475,6 @@ def finish_camera_update(
         Heading measurement, None if the pair was used as two positions.
     frame_idx : int
         Frame index.
-    update_heading : Callable
-        The filter's own ``update_heading``, with any filter settings bound.
-    knows_heading : bool | jnp.ndarray
-        False if the prior heading is too uncertain to call any heading an outlier.
 
     Returns
     -------
@@ -429,10 +512,8 @@ def finish_camera_update(
         )
 
     has_heading = heading_model.use_measurement(frame_idx) & ~discards_frame
-    heading_rejected = (
-        has_heading
-        & knows_heading
-        & is_outlier(heading_model.squared_distance(state, frame_idx), 1)
+    heading_rejected = has_heading & is_outlier(
+        heading_model.squared_distance(state, frame_idx), 1
     )
     state, heading_log_lik = update_heading(
         state,

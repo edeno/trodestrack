@@ -172,6 +172,73 @@ def test_scale_is_undetermined_without_turning() -> None:
     assert np.isnan(estimate.gyro_scale_ratio)
 
 
+def test_scale_is_undetermined_for_a_perfectly_still_recording() -> None:
+    recording = _recording()
+    still = recording._replace(
+        led1=np.zeros_like(recording.led1),
+        led2=np.zeros_like(recording.led2) + [0.04, 0.0],
+    )
+
+    estimate = _estimate(
+        still,
+        np.zeros_like(recording.gyro_body),
+        np.zeros_like(recording.accel_body) + GRAVITY_BODY,
+    )
+
+    assert np.isnan(estimate.gyro_scale_ratio)
+
+
+def test_scale_is_right_for_an_animal_that_keeps_circling_one_way() -> None:
+    """Net turning is motion, not gyro bias."""
+    recording = _recording()
+    circling = 1.0 * recording.t_cam
+    c, s = np.cos(circling), np.sin(circling)
+    turn = np.array([[c, -s], [s, c]])
+    recording.gyro_body[:, 2] += 1.0
+    leds = [
+        np.einsum("ijt,tj->ti", turn, led - 0.5) + 0.5
+        for led in (recording.led1, recording.led2)
+    ]
+
+    # Accelerometer readings of this circling differ, but only gravity matters here
+    estimate = _estimate(
+        recording._replace(led1=leds[0], led2=leds[1]),
+        recording.gyro_body,
+        recording.accel_body,
+    )
+
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+
+
+def test_scale_is_right_for_an_animal_that_turns_one_way_and_pauses() -> None:
+    """Only the pauses show the gyro's offset, not the typical turn."""
+    recording = _recording()
+
+    def turned(t: np.ndarray) -> np.ndarray:
+        return 1.5 * (7.0 * (t // 10.0) + np.minimum(t % 10.0, 7.0))
+
+    half = 0.02 * np.column_stack(
+        [np.cos(turned(recording.t_cam)), np.sin(turned(recording.t_cam))]
+    )
+    gyro = np.zeros_like(recording.gyro_body)
+    gyro[:, 2] = np.where(recording.t_imu % 10.0 < 7.0, 1.5, 0.0) + 0.05
+    accel = np.tile([0.0, 0.0, -GRAVITY], (recording.t_imu.size, 1))
+
+    estimate = _estimate(recording._replace(led1=-half, led2=half), gyro, accel)
+
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+
+
+def test_scale_is_right_despite_a_large_gyro_offset() -> None:
+    recording = _recording(turning=0.3)
+
+    estimate = _estimate(
+        recording, recording.gyro_body + [0.0, 0.0, 0.3], recording.accel_body
+    )
+
+    assert estimate.gyro_scale_ratio == pytest.approx(1.0, abs=0.05)
+
+
 def test_led_dropouts_do_not_bias_the_estimate() -> None:
     recording = _recording()
     hidden = (recording.t_cam % 7.0) < 1.0
@@ -297,6 +364,84 @@ def test_correct_session_passes_calibration(tmp_path: Path) -> None:
     config = _write_session(tmp_path, _recording(), np.eye(3))
 
     assert _calibration_error(config) is None
+
+
+@pytest.mark.parametrize("lag_s", [0.15, -0.15, 0.7, 1.1, -3.0])
+def test_shifted_imu_clock_is_refused_with_the_right_offset(
+    tmp_path: Path, lag_s: float
+) -> None:
+    recording = _recording()
+    shifted = recording._replace(t_imu=recording.t_imu + lag_s)
+    error = _calibration_error(_write_session(tmp_path, shifted, np.eye(3)))
+
+    assert error is not None
+    suggested = float(error.rpartition("imu.time_offset_s: ")[2])
+    assert suggested == pytest.approx(-lag_s, abs=0.011)
+
+    fixed = _write_session(
+        tmp_path, shifted, np.eye(3), imu={"time_offset_s": suggested}
+    )
+    assert _calibration_error(fixed) is None
+
+
+@pytest.mark.parametrize("turning", [0.005, 0.01, 0.02])
+def test_uncertain_clock_lag_is_not_held_against_the_session(
+    tmp_path: Path, turning: float
+) -> None:
+    """With little turning the best lag is mostly noise."""
+    recording = _recording(turning=turning)
+    error = _calibration_error(_write_session(tmp_path, recording, np.eye(3)))
+
+    assert error is None or "time_offset_s:" not in error
+
+
+def test_unchecked_clock_is_reported(tmp_path: Path) -> None:
+    """A lag beyond the searched range must not look like a clock that was checked."""
+    recording = _recording()
+    rng = np.random.default_rng(0)
+    noisy = recording.gyro_body + rng.normal(0.0, 8.0, recording.gyro_body.shape)
+    checked, unchecked = (
+        load_session(
+            _write_session(tmp_path, recording._replace(gyro_body=gyro), np.eye(3))
+        )
+        for gyro in (recording.gyro_body, noisy)
+    )
+
+    assert "imu_clock_check" not in checked.diagnostics
+    assert 0.1 < unchecked.diagnostics["imu_calibration"].yaw_rate_fit.correlation < 0.4
+    assert "could not be checked" in unchecked.diagnostics["imu_clock_check"]
+    write_session_diagnostics(unchecked, tmp_path / "out")
+    report = (tmp_path / "out" / "imu_calibration_report.txt").read_text()
+    assert unchecked.diagnostics["imu_clock_check"] in report
+
+
+def test_small_clock_lag_is_accepted(tmp_path: Path) -> None:
+    recording = _recording()
+    shifted = recording._replace(t_imu=recording.t_imu + 0.05)
+
+    assert _calibration_error(_write_session(tmp_path, shifted, np.eye(3))) is None
+
+
+def test_each_gyro_update_becomes_one_sample(tmp_path: Path) -> None:
+    """Rows repeat held values, and the accelerometer updates later than the gyro."""
+    recording = _recording(duration_s=20.0)
+    gyro = recording.gyro_body.copy()
+    gyro[::2, 0] += 0.5  # never the same twice in a row
+    gyro[:, 2] = 0.0  # as on a sideways headstage
+    rows_per_sample = 10
+    accel = np.repeat(recording.accel_body, rows_per_sample, axis=0)
+    config = _write_session(
+        tmp_path,
+        recording._replace(
+            t_imu=np.arange(gyro.shape[0] * rows_per_sample) * 0.001,
+            gyro_body=np.repeat(gyro, rows_per_sample, axis=0),
+            accel_body=np.concatenate([accel[:1], accel[:-1]]),
+        ),
+        np.eye(3),
+        imu={"sample_hold_strategy": None, "run_calibration": False},
+    )
+
+    np.testing.assert_allclose(load_session(config).t_imu, recording.t_imu, atol=1e-6)
 
 
 def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(

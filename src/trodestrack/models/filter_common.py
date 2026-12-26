@@ -8,8 +8,9 @@ docstrings and include array shapes and physical units where applicable.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple, TypeVar
 
 import jax.numpy as jnp
 import numpy as np
@@ -17,6 +18,7 @@ from jax import Array, jacfwd, lax, tree_util
 from jax.scipy.linalg import cho_factor, cho_solve
 
 from trodestrack.models.quaternion import (
+    body_rotation_to_quaternion,
     integrate_body_gyro,
     normalize_quaternion,
     quaternion_from_rotation_vector,
@@ -33,6 +35,18 @@ from trodestrack.models.state_layout import (
     get_layout,
 )
 
+# Longest time between IMU samples (s) over which the nearest one still predicts
+# turns better than assuming none
+MAX_IMU_HOLD_S = 0.2
+
+# Heading random-walk density (rad^2/s) that covers a rat's own turns when no gyro
+# measures them. Likeliest value for headings of 17 recorded foraging sessions.
+UNMEASURED_TURN_NOISE = 0.3
+
+# The same where a gyro measures the turns. Matches how far the headings of those
+# sessions drift while the LEDs are hidden, about 7 degrees (median) in 3 s.
+MEASURED_TURN_NOISE = 0.01
+
 
 @dataclass(frozen=True)
 class FilterCoreConfig:
@@ -47,9 +61,12 @@ class FilterCoreConfig:
         per-step assembled Q multiplies it by ``dt``, so the per-step
         position variance contribution has units m^2.
     process_noise_vel : float
-        Velocity random-walk spectral density ((m/s)^2/s).
-    process_noise_heading : float
-        Heading random-walk spectral density (rad^2/s).
+        Velocity random-walk spectral density ((m/s)^2/s). The default suits rats
+        foraging in recorded sessions.
+    process_noise_heading : float | None
+        Heading random-walk spectral density (rad^2/s). None uses 0.01 where the
+        gyro measures turns, and 0.3 in ``vision_only``, where the heading noise
+        has to cover the turns themselves.
     process_noise_gyro_bias : float
         Gyro bias random-walk spectral density ((rad/s)^2/s).
     process_noise_accel_bias : float
@@ -70,7 +87,10 @@ class FilterCoreConfig:
         mounting with gravity on +z.
 
     damping_coeff : float
-        Linear velocity damping coefficient (1/s) in dynamics model.
+        Decay rate of the velocity (1/s) where the accelerometer drives it. The
+        accelerometer already measures braking, so this models no friction; it keeps
+        small accelerometer errors from adding up while LEDs are hidden. Modes that
+        do not use the accelerometer for translation ignore it.
     led_distance : float | None
         Nominal LED spacing (m). If None, spacing is estimated from data.
 
@@ -140,8 +160,8 @@ class FilterCoreConfig:
     """
 
     process_noise_pos: float = 1e-4
-    process_noise_vel: float = 5e-3
-    process_noise_heading: float = 5e-4
+    process_noise_vel: float = 0.1
+    process_noise_heading: float | None = None
     process_noise_gyro_bias: float = 5e-8
     process_noise_accel_bias: float = 2e-5
 
@@ -382,7 +402,9 @@ class FilterCoreConfig:
         )
         for fname in non_negative_fields:
             value = getattr(self, fname)
-            if not np.isfinite(value) or value < 0:
+            if value is None and fname == "process_noise_heading":
+                continue  # unset, see heading_noise
+            if value is None or not np.isfinite(value) or value < 0:
                 raise ValueError(
                     f"{fname} must be a finite non-negative variance/spectral "
                     f"density (squared physical units); got {value!r}."
@@ -453,6 +475,14 @@ class FilterCoreConfig:
                     f"{fname} must be a finite non-negative unitless "
                     f"multiplier; got {value!r}."
                 )
+
+    @property
+    def heading_noise(self) -> float:
+        """Heading random-walk density in use (rad^2/s)."""
+        if self.process_noise_heading is not None:
+            return self.process_noise_heading
+        measures_turns = bool(get_layout(self.state_mode).bias_gyro_idx)
+        return MEASURED_TURN_NOISE if measures_turns else UNMEASURED_TURN_NOISE
 
     def tree_flatten(self) -> tuple[tuple, dict]:
         """Flatten config for JAX PyTree registration.
@@ -646,25 +676,23 @@ def symmetrize(matrix: jnp.ndarray) -> jnp.ndarray:
     return 0.5 * (matrix + jnp.swapaxes(matrix, -1, -2))
 
 
-def adaptive_diagonal_boost(
-    matrix: jnp.ndarray,
-    *,
-    absolute_floor: float = 1e-9,
-    relative_scale: float = 1e-6,
-) -> jnp.ndarray:
-    """Return a scale-aware diagonal boost for PSD Cholesky operations."""
-
-    mean_diag = jnp.trace(matrix) / matrix.shape[-1]
-    relative_boost = relative_scale * jnp.maximum(jnp.abs(mean_diag), 1.0)
-    return jnp.maximum(jnp.asarray(absolute_floor, dtype=matrix.dtype), relative_boost)
+# Fraction by which a diagonal is increased to keep a factorization stable
+RELATIVE_DIAGONAL_BOOST = 1e-6
 
 
-def psd_solve(
-    matrix: jnp.ndarray,
-    rhs: jnp.ndarray,
-    diagonal_boost: float = 1e-9,
-    relative_diagonal_boost: float = 1e-6,
-) -> jnp.ndarray:
+def adaptive_diagonal_boost(matrix: jnp.ndarray) -> jnp.ndarray:
+    """Return a diagonal boost that is small relative to a PSD matrix.
+
+    The entries of ``matrix`` must share one unit. :func:`psd_solve` handles
+    matrices that mix units.
+    """
+    mean_diag = jnp.abs(jnp.trace(matrix)) / matrix.shape[-1]
+    # Only keeps an all-zero matrix invertible.
+    smallest = jnp.asarray(1e-20, dtype=matrix.dtype)
+    return jnp.maximum(RELATIVE_DIAGONAL_BOOST * mean_diag, smallest)
+
+
+def psd_solve(matrix: jnp.ndarray, rhs: jnp.ndarray) -> jnp.ndarray:
     """Solve A x = b for PSD matrices via Cholesky factorization.
 
     Parameters
@@ -673,24 +701,29 @@ def psd_solve(
         Positive semi-definite matrix A (k, k).
     rhs : jnp.ndarray
         Right-hand side b. Shape (k,) or (k, m).
-    diagonal_boost : float, optional
-        Small value added to diag(A) to improve numerical stability.
 
     Returns
     -------
     jnp.ndarray
         Solution x with shape matching rhs.
+
+    Notes
+    -----
+    The matrix is scaled to a unit diagonal first. State covariances mix units,
+    from squared meters down to tiny bias variances, so a boost of one absolute
+    size would swamp the small entries.
     """
 
     matrix = symmetrize(matrix)
-    boost = adaptive_diagonal_boost(
-        matrix,
-        absolute_floor=diagonal_boost,
-        relative_scale=relative_diagonal_boost,
-    )
-    stabilized = matrix + boost * jnp.eye(matrix.shape[-1], dtype=matrix.dtype)
-    chol, lower = cho_factor(stabilized, lower=True)
-    return cho_solve((chol, lower), rhs)
+    diagonal = jnp.diag(matrix)
+    # A coordinate without uncertainty keeps its zero row and gets a unit pivot.
+    is_zero = diagonal == 0.0
+    scale = 1.0 / jnp.sqrt(jnp.where(is_zero, 1.0, diagonal))
+    scaled = matrix * scale[:, None] * scale[None, :]
+    pivots = jnp.where(is_zero, 1.0, RELATIVE_DIAGONAL_BOOST)
+    chol, lower = cho_factor(scaled + jnp.diag(pivots), lower=True)
+    rhs_scale = scale if rhs.ndim == 1 else scale[:, None]
+    return rhs_scale * cho_solve((chol, lower), rhs_scale * rhs)
 
 
 def joseph_update(
@@ -1308,8 +1341,11 @@ def normalize_state_orientation(
     state: jnp.ndarray,
     layout: StateLayout,
 ) -> jnp.ndarray:
-    """Normalize quaternion state components when the layout has them."""
+    """Wrap a scalar heading to ±π, or normalize a quaternion."""
 
+    if layout.has_heading_2d:
+        h_idx = get_heading_index(layout)
+        return state.at[h_idx].set(wrap_angle(state[h_idx]))
     if not layout.has_quaternion_orientation:
         return state
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
@@ -1395,6 +1431,7 @@ def dynamics_function(
     layout: StateLayout,
     gravity_body: tuple[float, float, float] | jnp.ndarray | None = None,
     enable_experimental_accel_translation: bool = False,
+    has_imu: bool | jnp.ndarray = True,
 ) -> jnp.ndarray:
     """Constant-acceleration dynamics with linear damping (layout-aware).
 
@@ -1425,6 +1462,9 @@ def dynamics_function(
         For quaternion orientation layouts, whether to integrate accelerometer
         samples into x/y velocity. Default False keeps position dynamics
         camera/constant-velocity driven.
+    has_imu : bool or jnp.ndarray, default True
+        Whether ``imu`` describes this step; see ``ImuSteps.has_imu``. If not, the
+        state neither turns nor accelerates, whatever its biases.
 
     Returns
     -------
@@ -1455,12 +1495,6 @@ def dynamics_function(
     # Check if layout has 3D velocity (vz)
     has_3d_velocity = len(layout.vel_idx) >= 3
 
-    # Bias indices (may be empty for vision-only)
-    b_gz = state[layout.bias_gyro_idx[0]] if len(layout.bias_gyro_idx) >= 1 else 0.0
-    b_ax = state[layout.bias_accel_idx[0]] if len(layout.bias_accel_idx) >= 1 else 0.0
-    b_ay = state[layout.bias_accel_idx[1]] if len(layout.bias_accel_idx) >= 2 else 0.0
-    b_az = state[layout.bias_accel_idx[2]] if len(layout.bias_accel_idx) >= 3 else 0.0
-
     # Current values
     px, py = state[px_i], state[py_i]
     vx, vy = state[vx_i], state[vy_i]
@@ -1479,25 +1513,18 @@ def dynamics_function(
         else jnp.asarray(gravity_body)
     )
 
+    # A reading equal to the biases, without gravity, is no turn and no acceleration.
+    # It is taken from ``state`` so that the biases drop out of the derivatives too:
+    # a sensor that was not running cannot explain what the camera sees.
+    biases = state[
+        jnp.array((*layout.bias_gyro_idx, *layout.bias_accel_idx), dtype=jnp.int32)
+    ]
+    imu = jnp.where(has_imu, imu - biases[: imu.shape[0]], 0.0)
+    gravity_world_vec = jnp.where(has_imu, gravity_world_vec, 0.0)
+
     if layout.has_quaternion_orientation:
         quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
-        gyro_bias = jnp.array(
-            [
-                state[layout.bias_gyro_idx[0]],
-                state[layout.bias_gyro_idx[1]],
-                state[layout.bias_gyro_idx[2]],
-            ]
-        )
-        accel_bias = jnp.array(
-            [
-                state[layout.bias_accel_idx[0]],
-                state[layout.bias_accel_idx[1]],
-                state[layout.bias_accel_idx[2]],
-            ]
-        )
-
-        omega_body = imu[:3] - gyro_bias
-        quat_next = integrate_body_gyro(state[quat_idx], omega_body, dt)
+        quat_next = integrate_body_gyro(state[quat_idx], imu[:3], dt)
 
         pos_idx = jnp.array(layout.pos_idx, dtype=jnp.int32)
         vel_idx = jnp.array(layout.vel_idx, dtype=jnp.int32)
@@ -1509,7 +1536,7 @@ def dynamics_function(
                 quat_next,
                 gravity_world_vec.astype(state.dtype),
             )
-            accel_body_kinematic = imu[3:6] - accel_bias - expected_gravity_body
+            accel_body_kinematic = imu[3:6] - expected_gravity_body
             accel_world = rotate_vector_body_to_world(quat_next, accel_body_kinematic)
             accel = accel_world[: layout.spatial_dim]
             vel_next = vel + accel * dt - damping * vel * dt
@@ -1532,9 +1559,7 @@ def dynamics_function(
     # Update heading
     h_idx = get_heading_index(layout)
     theta = state[h_idx]
-    omega_z = imu[0]
-    omega_z_unbiased = omega_z - b_gz
-    theta_next = theta + omega_z_unbiased * dt
+    theta_next = theta + imu[0] * dt
 
     if imu_is_3d and has_3d_velocity:
         # 3D IMU mode: [ω_z, fx, fy, fz]
@@ -1550,12 +1575,8 @@ def dynamics_function(
         vz_i = layout.vel_idx[2]
         vz = state[vz_i]
 
-        # Extract 3D accelerations from IMU
-        fx, fy, fz = imu[1], imu[2], imu[3]
-
         # Remove biases, rotate to world frame, then subtract calibrated world gravity.
-        accel_body = jnp.array([fx - b_ax, fy - b_ay, fz - b_az])
-        accel_world = rotate_body_accel_to_world(accel_body, theta)
+        accel_world = rotate_body_accel_to_world(imu[1:4], theta)
         accel_kinematic = accel_world - gravity_world_vec
 
         # Update 3D velocity with damping
@@ -1585,8 +1606,7 @@ def dynamics_function(
 
     else:
         # 2D IMU mode: [ω_z, fx, fy] (backward compatible)
-        fx, fy = imu[1], imu[2]
-        accel_body = jnp.array([fx - b_ax, fy - b_ay, 0.0])
+        accel_body = jnp.array([imu[1], imu[2], 0.0])
 
         # 2D rotation (yaw only)
         accel_world_3d = rotate_body_accel_to_world(accel_body, theta)
@@ -1622,6 +1642,7 @@ def build_quaternion_transition_jacobian(
     *,
     u_imu: jnp.ndarray,
     enable_experimental_accel_translation: bool = False,
+    has_imu: bool | jnp.ndarray = True,
 ) -> jnp.ndarray:
     """Build the first-order transition Jacobian for quaternion layouts.
 
@@ -1644,6 +1665,8 @@ def build_quaternion_transition_jacobian(
         ``q_next = q_prev ⊗ exp(ω_unbiased · dt)``.
     enable_experimental_accel_translation : bool, default False
         Whether accelerometer-driven translation is active.
+    has_imu : bool or jnp.ndarray, default True
+        Whether ``u_imu`` describes this step, as in ``dynamics_function``.
 
     Returns
     -------
@@ -1668,7 +1691,7 @@ def build_quaternion_transition_jacobian(
 
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
     gyro_bias_idx = jnp.array(layout.bias_gyro_idx, dtype=jnp.int32)
-    qw, qx, qy, qz = linearization_mean[quat_idx]
+    q_prev = linearization_mean[quat_idx]
 
     # Quaternion blocks. The mean propagation is
     #   q_intermediate = q_prev ⊗ exp(ω_unbiased · dt)
@@ -1676,9 +1699,8 @@ def build_quaternion_transition_jacobian(
     # with ω_unbiased = u_imu[gyro] - bias_gyro_state. The first-order
     # Jacobian of the un-normalized step is
     #   ∂q_intermediate/∂q_prev   = I_4 + 0.5·dt·Ω_R(ω_unbiased)
-    #   ∂q_intermediate/∂bias_gyro = -0.5·dt · M_q(q_prev)
-    # where Ω_R is the right-quaternion-product matrix and M_q is the
-    # left-quaternion-product matrix used in the q ⊗ ω term. The
+    #   ∂q_intermediate/∂bias_gyro = -dt · body_rotation_to_quaternion(q_prev)
+    # where Ω_R is the right-quaternion-product matrix. The
     # post-normalize step composes a unit-sphere projection
     # P = (I - q_pred q_predᵀ) on the left, since q_pred is unit-norm.
     # Without this projection the manual Jacobian disagreed with
@@ -1687,20 +1709,11 @@ def build_quaternion_transition_jacobian(
     # for a 0.5–0.7 rad/s sample at dt=5 ms).
     q_pred = linearization_pred[quat_idx]
     projector = jnp.eye(4, dtype=dtype) - jnp.outer(q_pred, q_pred)
+    F_without_imu = F_x.at[quat_idx[:, None], quat_idx[None, :]].set(projector)
 
-    quat_gyro_matrix = jnp.array(
-        [
-            [-qx, -qy, -qz],
-            [qw, -qz, qy],
-            [qz, qw, -qx],
-            [-qy, qx, qw],
-        ],
-        dtype=dtype,
-    )
-    bias_gyro_block_unnormalized = -0.5 * dt_arr * quat_gyro_matrix
-    F_x = F_x.at[quat_idx[:, None], gyro_bias_idx[None, :]].set(
-        projector @ bias_gyro_block_unnormalized
-    )
+    bias_gyro_block_unnormalized = -dt_arr * body_rotation_to_quaternion(q_prev)
+    bias_gyro_block = projector @ bias_gyro_block_unnormalized
+    F_x = F_x.at[quat_idx[:, None], gyro_bias_idx[None, :]].set(bias_gyro_block)
 
     gyro_meas = jnp.asarray(u_imu, dtype=dtype)[:3]
     bias_gyro = linearization_mean[gyro_bias_idx]
@@ -1765,6 +1778,8 @@ def build_quaternion_transition_jacobian(
             # Compose it with the same q_prev -> q_next transition block used
             # above so this F_x block is also with respect to the prior state.
             d_accel_world_d_q_prev = d_accel_world_d_q @ quat_self_block
+            # The gyro bias acts through q_next too: it changes the turn of this step.
+            d_accel_world_d_bias_gyro = d_accel_world_d_q @ bias_gyro_block
 
             for dim, (pos_i, vel_i) in enumerate(
                 zip(layout.pos_idx, layout.vel_idx, strict=True)
@@ -1773,8 +1788,14 @@ def build_quaternion_transition_jacobian(
                 F_x = F_x.at[pos_i, quat_idx].set(
                     0.5 * dt_arr**2 * d_accel_world_d_q_prev[dim]
                 )
+                F_x = F_x.at[vel_i, gyro_bias_idx].set(
+                    dt_arr * d_accel_world_d_bias_gyro[dim]
+                )
+                F_x = F_x.at[pos_i, gyro_bias_idx].set(
+                    0.5 * dt_arr**2 * d_accel_world_d_bias_gyro[dim]
+                )
 
-    return F_x
+    return jnp.where(has_imu, F_x, F_without_imu)
 
 
 def measurement_function(
@@ -2063,11 +2084,44 @@ def apply_lifted_inverse(
     return lax.select(both_leds, x4_full, x4_lifted)
 
 
+def initial_covariance(
+    layout: StateLayout, *, pos_var: float, orientation_cov: jnp.ndarray | float
+) -> jnp.ndarray:
+    """Covariance of a starting state whose velocity is unknown.
+
+    Parameters
+    ----------
+    layout : StateLayout
+        State index mapping.
+    pos_var : float
+        Variance of each position coordinate (m²).
+    orientation_cov : jnp.ndarray | float
+        Variance of a scalar heading, or covariance ``(4, 4)`` of a quaternion.
+
+    Returns
+    -------
+    jnp.ndarray
+        Covariance ``(n, n)``.
+    """
+    # 1 m/s std covers any reasonable speed, which one frame does not show; with
+    # less, the outlier check would reject an animal that is already running.
+    cov = jnp.eye(layout.n)
+    for indices, variance in (
+        (layout.pos_idx, pos_var),
+        (layout.vel_idx, 1.0**2),
+        (layout.bias_gyro_idx, 0.05**2),
+        (layout.bias_accel_idx, 0.1**2),
+    ):
+        for idx in indices:
+            cov = cov.at[idx, idx].set(variance)
+    h = jnp.atleast_1d(jnp.array(layout.heading_idx))
+    return cov.at[jnp.ix_(h, h)].set(orientation_cov)
+
+
 def initialize_state(
     led1_obs: jnp.ndarray,
     led2_obs: jnp.ndarray,
     observation_mask: jnp.ndarray,
-    dt_cam: float | jnp.ndarray,
     led_distance: float = 0.04,
     *,
     layout: StateLayout | None = None,
@@ -2082,8 +2136,6 @@ def initialize_state(
         LED2 observations (N, 2) in meters.
     observation_mask : jnp.ndarray
         Observation validity mask (N,), boolean.
-    dt_cam : float or jnp.ndarray
-        Camera frame interval (s). JAX scalar allowed for JIT.
     led_distance : float, default 0.04
         LED spacing (m) used to infer heading when both LEDs visible.
     layout : StateLayout, optional
@@ -2096,8 +2148,9 @@ def initialize_state(
 
     Notes
     -----
-    If all observations are invalid, initializes near the origin with large
-    uncertainty, allowing prediction-only filtering to proceed.
+    The state describes the first frame. If no LED is visible there, the mean is
+    the first pose seen later, but with large uncertainty, because the animal may
+    have moved in between. Without any LED it is the origin.
 
     This function is host-only and must not be called inside
     ``jax.jit``. It uses Python-level branching on observation validity
@@ -2114,6 +2167,7 @@ def initialize_state(
 
     valid_indices = jnp.where(valid_with_data)[0]
     has_valid_obs = len(valid_indices) > 0
+    starts_visible = has_valid_obs and bool(valid_indices[0] == 0)
     first_valid = valid_indices[0] if has_valid_obs else 0
 
     # Check LED validity at first valid frame
@@ -2142,128 +2196,45 @@ def initialize_state(
         ),
     )
 
-    def compute_velocity() -> jnp.ndarray:
-        idx1 = valid_indices[0]
-        idx2 = valid_indices[1]
-        dt = (idx2 - idx1) * dt_cam
-
-        led1_1, led2_1 = led1_obs[idx1], led2_obs[idx1]
-        led1_2, led2_2 = led1_obs[idx2], led2_obs[idx2]
-
-        led1_1_valid = jnp.isfinite(led1_1).all()
-        led2_1_valid = jnp.isfinite(led2_1).all()
-        led1_2_valid = jnp.isfinite(led1_2).all()
-        led2_2_valid = jnp.isfinite(led2_2).all()
-
-        pos1 = jnp.where(
-            led1_1_valid & led2_1_valid,
-            (led1_1 + led2_1) / 2.0,
-            jnp.where(led1_1_valid, led1_1, led2_1),
-        )
-        pos2 = jnp.where(
-            led1_2_valid & led2_2_valid,
-            (led1_2 + led2_2) / 2.0,
-            jnp.where(led1_2_valid, led1_2, led2_2),
-        )
-        return (pos2 - pos1) / dt
-
-    # Only compute velocity if we have at least 2 valid frames
-    vel_init = compute_velocity() if len(valid_indices) >= 2 else jnp.zeros(2)
-
     led_vec = pos_led2 - pos_led1
     heading_from_leds = jnp.arctan2(led_vec[1], led_vec[0])
     heading_init = jnp.where(led1_valid & led2_valid, heading_from_leds, 0.0)
 
-    # Build 8D default mean/cov, then adapt to layout based on desired state_mode
-    heading_std = jnp.where(led1_valid & led2_valid, jnp.pi / 4, jnp.pi / 2)
-
-    mean8 = jnp.array(
-        [
-            pos_init[0],
-            pos_init[1],
-            vel_init[0],
-            vel_init[1],
-            heading_init,
-            0.0,
-            0.0,
-            0.0,
-        ]
+    heading_std = jnp.where(
+        starts_visible & led1_valid & led2_valid, jnp.pi / 4, jnp.pi / 2
     )
 
-    # When *no* LED frame is valid we fall back to (0, 0) for position
-    # and (0, 0) for velocity — that mean is arbitrary, so the prior has
-    # to advertise that arbitrariness through a wide variance instead of
-    # the tight 0.01 m / 0.1 m/s defaults used when at least one frame
-    # observed an LED. Without this widening the docstring's "large
-    # uncertainty" claim was wrong: an all-invalid LED stream produced
-    # an over-confident origin prior (pos_var = 1e-4) that the filter
-    # then anchored against.
-    pos_var_valid = 0.01**2
-    pos_var_uninformative = 10.0**2  # ~10 m std covers any reasonable arena
-    pos_var = jnp.where(has_valid_obs, pos_var_valid, pos_var_uninformative)
-    vel_var_valid = 0.1**2
-    vel_var_uninformative = 1.0**2  # 1 m/s std covers any reasonable speed
-    vel_var = jnp.where(has_valid_obs, vel_var_valid, vel_var_uninformative)
+    # Without an LED in the first frame the position there is a guess, so it needs a
+    # wide variance; otherwise the filter holds on to it and may reject the LEDs.
+    # The first frame is used again as the first update, so the prior around it must
+    # be wide compared with LED noise. It also has to cover the offset of a single
+    # LED from the center.
+    pos_var = 0.1**2 if starts_visible else 10.0**2
 
-    cov8 = jnp.diag(
-        jnp.array(
-            [
-                pos_var,
-                pos_var,
-                vel_var,
-                vel_var,
-                heading_std**2,
-                0.05**2,
-                0.1**2,
-                0.1**2,
-            ]
-        )
-    )
-
-    # Determine layout (defaults to 2D full if not provided)
     layout = get_layout("2d_full") if layout is None else layout
-    n = layout.n
-    mean = jnp.zeros(n)
-    cov = jnp.eye(n) * 1.0
-
-    # Map 2D pos/vel/orientation
-    mean = mean.at[layout.pos_idx[0]].set(mean8[0])
-    mean = mean.at[layout.pos_idx[1]].set(mean8[1])
-    mean = mean.at[layout.vel_idx[0]].set(mean8[2])
-    mean = mean.at[layout.vel_idx[1]].set(mean8[3])
+    mean = jnp.zeros(layout.n)
+    mean = mean.at[jnp.array(layout.pos_idx[:2])].set(pos_init)
     if layout.has_heading_2d:
-        mean = mean.at[get_heading_index(layout)].set(mean8[4])
+        mean = mean.at[get_heading_index(layout)].set(heading_init)
+        orientation_cov = heading_std**2
     elif layout.has_quaternion_orientation:
         quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
-        quat = quaternion_from_rotation_vector(jnp.array([0.0, 0.0, mean8[4]]))
+        quat = quaternion_from_rotation_vector(jnp.array([0.0, 0.0, heading_init]))
         mean = mean.at[quat_idx].set(quat)
+        # The head is roughly level, but its tilt is unknown until gravity shows it.
+        tilt_var = 0.35**2
+        angle_cov = jnp.diag(jnp.array([tilt_var, tilt_var, heading_std**2]))
+        to_quat = body_rotation_to_quaternion(quat)
+        # The length of the quaternion is known, but a zero variance for it would
+        # make the covariance singular.
+        length_cov = 0.25 * tilt_var * jnp.outer(quat, quat)
+        orientation_cov = to_quat @ angle_cov @ to_quat.T + length_cov
     else:
         raise NotImplementedError(
             "initialize_state supports scalar-heading and quaternion layouts only."
         )
 
-    cov = cov.at[layout.pos_idx[0], layout.pos_idx[0]].set(cov8[0, 0])
-    cov = cov.at[layout.pos_idx[1], layout.pos_idx[1]].set(cov8[1, 1])
-    cov = cov.at[layout.vel_idx[0], layout.vel_idx[0]].set(cov8[2, 2])
-    cov = cov.at[layout.vel_idx[1], layout.vel_idx[1]].set(cov8[3, 3])
-    if layout.has_heading_2d:
-        cov = cov.at[get_heading_index(layout), get_heading_index(layout)].set(
-            cov8[4, 4]
-        )
-    elif layout.has_quaternion_orientation:
-        for idx in layout.heading_idx:
-            cov = cov.at[idx, idx].set(cov8[4, 4])
-
-    # Bias variances if present
-    for idx in layout.bias_gyro_idx:
-        cov = cov.at[idx, idx].set(cov8[5, 5])
-    if len(layout.bias_accel_idx) >= 1:
-        cov = cov.at[layout.bias_accel_idx[0], layout.bias_accel_idx[0]].set(cov8[6, 6])
-    if len(layout.bias_accel_idx) >= 2:
-        cov = cov.at[layout.bias_accel_idx[1], layout.bias_accel_idx[1]].set(cov8[7, 7])
-    if len(layout.bias_accel_idx) >= 3:
-        cov = cov.at[layout.bias_accel_idx[2], layout.bias_accel_idx[2]].set(cov8[7, 7])
-
+    cov = initial_covariance(layout, pos_var=pos_var, orientation_cov=orientation_cov)
     return FilterState(mean=mean, cov=cov)
 
 
@@ -2898,11 +2869,15 @@ class ImuSteps(NamedTuple):
     is_measurement : jnp.ndarray
         True where the step ends at the sample itself, False where a nearby
         sample is held up to the camera frame.
+    has_imu : jnp.ndarray
+        False where the IMU was silent for longer than ``MAX_IMU_HOLD_S`` (or two
+        sample periods, if longer), so no sample describes the motion.
     """
 
     sample_index: jnp.ndarray
     dt: jnp.ndarray
     is_measurement: jnp.ndarray
+    has_imu: jnp.ndarray
 
 
 def compute_imu_steps(
@@ -2947,6 +2922,11 @@ def compute_imu_steps(
         before,
     )
 
+    # Time between the samples around each step, or since the last or to the first one
+    around = np.concatenate([[t_cam_np[0]], t_imu_np, [t_cam_np[-1]]])
+    silence = np.diff(around)[np.searchsorted(t_imu_np, ends)]
+    max_hold = max(MAX_IMU_HOLD_S, 2.0 * float(np.median(np.diff(t_imu_np))))
+
     steps_per_frame = np.bincount(frame, minlength=n_cam)
     first_step = np.cumsum(steps_per_frame) - steps_per_frame
     slot = np.arange(ends.size) - first_step[frame]
@@ -2955,15 +2935,63 @@ def compute_imu_steps(
     sample_index = np.full(shape, -1, dtype=np.int32)
     dt = np.zeros(shape, dtype=np.float32)
     is_measurement = np.zeros(shape, dtype=bool)
+    has_imu = np.zeros(shape, dtype=bool)
     sample_index[frame, slot] = nearest
     dt[frame, slot] = durations
     is_measurement[frame, slot] = t_imu_np[nearest] == ends
+    has_imu[frame, slot] = silence <= max_hold
 
     return ImuSteps(
         sample_index=jnp.asarray(sample_index),
         dt=jnp.asarray(dt),
         is_measurement=jnp.asarray(is_measurement),
+        has_imu=jnp.asarray(has_imu),
     )
+
+
+Carry = TypeVar("Carry")
+
+
+def scan_imu_steps(
+    advance: Callable[[Carry, jnp.ndarray, ImuSteps], Carry],
+    carry: Carry,
+    imu_steps: ImuSteps,
+    frame_idx: int | jnp.ndarray,
+    U_imu: jnp.ndarray,
+) -> Carry:
+    """Carry a state from the previous camera frame to this one.
+
+    Parameters
+    ----------
+    advance : Callable
+        ``advance(carry, u_imu, step)`` returns the carry after one step. ``u_imu``
+        is that step's IMU sample and ``step`` an :class:`ImuSteps` of scalars.
+    carry : pytree
+        State at the previous frame, with anything else that is accumulated.
+    imu_steps : ImuSteps
+        Steps before every frame, from :func:`compute_imu_steps`.
+    frame_idx : int | jnp.ndarray
+        Frame to arrive at. The first frame has no steps before it.
+    U_imu : jnp.ndarray
+        IMU samples ``(n_imu, n_channels)``.
+
+    Returns
+    -------
+    pytree
+        ``carry`` at ``frame_idx``.
+    """
+
+    def one_step(carry: Carry, step: ImuSteps) -> tuple[Carry, None]:
+        carry = lax.cond(
+            step.sample_index >= 0,
+            lambda c: advance(c, U_imu[step.sample_index], step),
+            lambda c: c,
+            carry,
+        )
+        return carry, None
+
+    steps = tree_util.tree_map(lambda values: values[frame_idx], imu_steps)
+    return lax.scan(one_step, carry, steps)[0]
 
 
 # =============================================================================

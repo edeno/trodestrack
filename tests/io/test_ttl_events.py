@@ -23,6 +23,7 @@ from trodestrack.config.schemas import (
     TTLEventsConfig,
     ZoneTriggerSpec,
 )
+from trodestrack.io.session import load_session
 from trodestrack.io.ttl_events import load_ttl_events, per_frame_event_indices
 
 # -----------------------------------------------------------------------------
@@ -208,8 +209,6 @@ def test_load_session_attaches_event_arrays(tmp_path):
             }
         )
     )
-    from trodestrack.io.session import load_session
-
     config = load_session_config(config_path)
     session = load_session(config)
     assert session.events is not None
@@ -241,8 +240,6 @@ def test_load_session_events_is_none_when_no_ttl_events(tmp_path):
             }
         )
     )
-    from trodestrack.io.session import load_session
-
     config = load_session_config(config_path)
     session = load_session(config)
     assert session.events is None
@@ -264,6 +261,7 @@ def test_event_channel_rejects_inconsistent_anchor_shape():
             anchors=np.zeros((1, 2)),
             covariances=np.zeros((2, 2, 2)),
             indices_per_frame=np.full((10, 4), -1, dtype=np.int32),
+            delays_per_frame=np.zeros((10, 4)),
         )
 
 
@@ -280,6 +278,7 @@ def test_event_channel_rejects_inconsistent_covariance_shape():
             anchors=np.zeros((1, 2)),
             covariances=np.zeros((1, 3, 3)),
             indices_per_frame=np.full((10, 4), -1, dtype=np.int32),
+            delays_per_frame=np.zeros((10, 4)),
         )
 
 
@@ -292,6 +291,7 @@ def test_event_channel_rejects_empty_sources():
             anchors=np.zeros((0, 2)),
             covariances=np.zeros((0, 2, 2)),
             indices_per_frame=np.full((10, 4), -1, dtype=np.int32),
+            delays_per_frame=np.zeros((10, 4)),
         )
 
 
@@ -487,7 +487,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([7])
         edge = np.array([0])  # fall
         t_cam = np.array([0.0, 0.05, 0.1])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -510,7 +510,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([1, 2])
         edge = np.array([0, 1])
         t_cam = np.array([0.0, 0.05])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -529,7 +529,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([1, 1])
         edge = np.array([1, 0])  # rise then fall
         t_cam = np.array([0.0, 0.05])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -579,7 +579,7 @@ class TestPerFrameEventIndices:
         source_id = np.array([1, 1])
         edge = np.array([0, 0])
         t_cam = np.array([0.0, 0.05])
-        result, _diag = per_frame_event_indices(
+        result, _delays, _diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -601,7 +601,7 @@ class TestPerFrameEventIndices:
         t_evt = np.array([0.02, 0.06, -0.01, 0.04, 0.08, 0.20, 0.12])
         edge = np.array([0, 0, 1, 1, 1, 1, 1])
         source_id = np.array([1, 1, 1, 1, 1, 1, 1])
-        _result, diag = per_frame_event_indices(
+        _result, _delays, diag = per_frame_event_indices(
             t_evt,
             source_id,
             edge,
@@ -623,7 +623,7 @@ class TestPerFrameEventIndices:
         edge = np.array([], dtype=int)
         t_cam = np.array([0.0, 0.05, 0.1])
         with pytest.warns(UserWarning, match="events file is empty"):
-            result, diag = per_frame_event_indices(
+            result, _delays, diag = per_frame_event_indices(
                 t_evt,
                 source_id,
                 edge,
@@ -665,7 +665,7 @@ class TestPerFrameEventIndices:
         edge = np.array([0, 0])
         t_cam = np.array([0.0, 0.05, 0.1])
         with pytest.warns(UserWarning, match="20"):
-            _result, diag = per_frame_event_indices(
+            _result, _delays, diag = per_frame_event_indices(
                 t_evt,
                 source_id,
                 edge,
@@ -676,3 +676,47 @@ class TestPerFrameEventIndices:
             )
         assert diag["n_events_kept_per_source"][10] >= 1
         assert diag["n_events_kept_per_source"][20] == 0
+
+
+@pytest.mark.parametrize("clock_start", [0.0, 12.0, 1_700_000_000.0])
+def test_trodes_events_keep_their_place_for_any_clock_start(
+    tmp_path, clock_start: float
+) -> None:
+    """The loader starts IMU and camera times at zero; events must follow."""
+    t_imu = clock_start + np.arange(0.0, 20.0, 0.01)
+    t_cam = clock_start + np.arange(0.0, 20.0, 1.0 / 30.0)
+    imu = {
+        f"Headstage_{s}{a}": np.arange(t_imu.size)
+        for s in ("Gyro", "Accel")
+        for a in "XYZ"
+    }
+    pd.DataFrame({"time": t_imu, **imu}).to_parquet(tmp_path / "imu.parquet")
+    leds = {"xloc": 10.0, "yloc": 20.0, "xloc2": 30.0, "yloc2": 20.0}
+    pd.DataFrame({"time": t_cam, **leds}).to_parquet(tmp_path / "position.parquet")
+    event_times = np.array([5.0, 10.0, 15.0])
+    pd.DataFrame(
+        {"time": clock_start + event_times, "source_id": 1, "edge": "fall"}
+    ).to_parquet(tmp_path / "events.parquet")
+    beam = {"id": 1, "emitter": [0, 0], "receiver": [0.1, 0], "sigma_perp_m": 0.005}
+    config_path = tmp_path / "session.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "inputs": {
+                    "format": "spikegadgets_trodes",
+                    "imu_file": "imu.parquet",
+                    "position_file": "position.parquet",
+                },
+                "imu": {"gyro_scale_dps_per_lsb": 0.07, "run_calibration": False},
+                "ttl_events": {"events_file": "events.parquet", "beams": [beam]},
+            }
+        )
+    )
+
+    session = load_session(load_session_config(config_path))
+
+    assert session.events is not None
+    frame, slot = np.nonzero(session.events.indices_per_frame >= 0)
+    recovered = session.t_cam[frame] - session.events.delays_per_frame[frame, slot]
+    np.testing.assert_allclose(recovered, event_times, atol=1e-3)
+    assert session.diagnostics["loader"]["time_origin_s"] == clock_start

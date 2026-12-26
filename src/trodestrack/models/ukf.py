@@ -26,7 +26,6 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 from typing import ClassVar, NamedTuple
 
 import jax
@@ -48,6 +47,7 @@ from trodestrack.models.filter_common import (
     imu_stationary_zupt_gate,
     initialize_state,
     led_center_transform,
+    scan_imu_steps,
     symmetrize,
     update_zupt,
     update_zupt_visual_context,
@@ -62,10 +62,14 @@ from trodestrack.models.filter_update import (
     finish_camera_update,
     ukf_projected_update,
 )
+from trodestrack.models.filter_update import (
+    update_heading as update_heading,
+)
 from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.sensors.camera_position import CameraPositionModel
 from trodestrack.models.sensors.event_location import (
     EventLocationModel,
+    ResolvedEvents,
     resolve_event_inputs,
     update_event_location,
 )
@@ -83,10 +87,11 @@ class UKFConfig(FilterCoreConfig):
 
     Parameters
     ----------
-    alpha : float, default 1.732
-        Sigma-point spread parameter. Larger (≈√3) captures stronger
-        nonlinearities; smaller spreads concentrate the sigma points near
-        the mean, but values that drive ``(n + λ) = α²(n + κ)`` below
+    alpha : float, default 0.5
+        Sigma-point spread parameter. The sigma points sit ``α√(n + κ)`` standard
+        deviations from the mean: about 1.6 by default for ``n=10``. Before the
+        LEDs show the heading its standard deviation is about 1.6 rad, so much
+        wider points wrap past ±π and misrepresent it. Values that drive ``(n + λ) = α²(n + κ)`` below
         ``_MIN_N_PLUS_LAMBDA = 1e-2`` are rejected by ``__post_init__``
         because the central weight ``w_mean[0] = λ/(n+λ)`` blows up and
         covariance reconstruction loses precision. With ``kappa=0`` and
@@ -94,18 +99,18 @@ class UKFConfig(FilterCoreConfig):
         ``(n+λ) ≈ 1e-5`` and is rejected.
     beta : float, default 2.0
         Prior knowledge parameter (2 is optimal for Gaussian priors).
-    kappa : float, default 1.0
+    kappa : float, default 0.0
         Secondary scaling parameter.
 
     Notes
     -----
-    Use ``UKFConfig.conservative()`` for numerically safer presets, or
-    ``UKFConfig.aggressive()`` for stronger nonlinearity capture.
+    ``UKFConfig.conservative()`` spells out the default spread;
+    ``UKFConfig.aggressive()`` spreads the points 5.7 standard deviations.
     """
 
-    alpha: float = 1.732
+    alpha: float = 0.5
     beta: float = 2.0
-    kappa: float = 1.0
+    kappa: float = 0.0
 
     # Floor on (n + λ) = α²(n + κ). Below this, sigma-point weights
     # w_mean[0] = λ/(n+λ) exceed ≈100 in magnitude and covariance
@@ -178,17 +183,11 @@ class UKFConfig(FilterCoreConfig):
 
     @classmethod
     def conservative(cls, **kwargs) -> UKFConfig:
-        """Conservative UKF preset with moderate spread for numerical stability.
+        """UKF preset with the default sigma-point spread, stated explicitly.
 
-        Uses alpha=0.5 and kappa=0, giving (n + λ) = 0.25·n. Sigma points stay
-        closer to the mean than the default, which dampens nonlinearity
-        distortion, while keeping weights at O(1) magnitude (w_mean[0] ≈ -3 at
-        n=10) so covariance reconstruction stays stable.
-
-        Recommended for:
-            - High-rate IMU (>200 Hz) with small dt
-            - Initial development/debugging
-            - When encountering numerical instabilities
+        Uses alpha=0.5 and kappa=0, giving (n + λ) = 0.25·n. Sigma points sit 1.6
+        standard deviations from the mean at n=10, and the weights stay at O(1)
+        magnitude (w_mean[0] = -3) so covariance reconstruction is stable.
 
         Parameters
         ----------
@@ -207,15 +206,13 @@ class UKFConfig(FilterCoreConfig):
 
     @classmethod
     def aggressive(cls, **kwargs) -> UKFConfig:
-        """Aggressive UKF preset with large alpha for capturing nonlinearity.
+        """UKF preset with widely spread sigma points.
 
-        Uses alpha=sqrt(3) to spread sigma points widely, better approximating
-        the distribution after nonlinear transformations. May induce numerical
-        strain for poorly-conditioned covariances.
-        Recommended for:
-            - Low-rate IMU or long dt
-            - Strong nonlinearities (fast rotations)
-            - Well-tuned noise parameters
+        Uses alpha=sqrt(3) and kappa=1, which puts the points 5.7 standard
+        deviations from the mean at n=10. Suitable only while the heading is known
+        to within about 0.5 rad; beyond that the points wrap past ±π and the
+        position updates misjudge the heading. Avoid it with one LED or when
+        recordings start with hidden LEDs.
 
         Parameters
         ----------
@@ -427,6 +424,7 @@ def predict_step(
     config: UKFConfig,
     has_vision: bool = True,
     *,
+    has_imu: bool | jnp.ndarray = True,
     layout: StateLayout,
 ) -> UKFState:
     """UKF prediction step using IMU via unscented transform.
@@ -443,6 +441,8 @@ def predict_step(
         UKF configuration.
     has_vision : bool, default True
         Whether vision is available at the current frame (for Q scaling).
+    has_imu : bool, default True
+        Whether ``u_imu`` describes this step; see ``ImuSteps.has_imu``.
     layout : StateLayout
         State index mapping.
 
@@ -474,29 +474,22 @@ def predict_step(
             enable_experimental_accel_translation=(
                 config.enable_experimental_accel_translation
             ),
+            has_imu=has_imu,
         )
 
     sigmas_prop = vmap(f)(sigmas)  # (2n+1, n)
 
+    # The dynamics add to the heading without wrapping it, so the propagated points
+    # still differ from each other by true angles. Average those plainly and wrap only
+    # the result: a circular mean, or wrapping each deviation, would understate a wide
+    # heading uncertainty.
     m_pred = jnp.tensordot(w_mean, sigmas_prop, axes=1)
-
-    # Fix heading component using circular mean
-    # Arithmetic mean fails for angles when sigma points straddle 0°/360°
+    deviations = sigmas_prop - m_pred
     h_idx = get_heading_index(layout)
-    sigmas_heading_prop = sigmas_prop[:, h_idx]
-    sin_weighted = w_mean @ jnp.sin(sigmas_heading_prop)
-    cos_weighted = w_mean @ jnp.cos(sigmas_heading_prop)
-    m_pred = m_pred.at[h_idx].set(jnp.arctan2(sin_weighted, cos_weighted))
+    m_pred = m_pred.at[h_idx].set(wrap_angle(m_pred[h_idx]))
 
     # Reconstruct predicted covariance
     # Cov = Σ w_cov[i] * (sigma_prop[i] - m_pred) * (sigma_prop[i] - m_pred)^T
-    deviations = sigmas_prop - m_pred
-
-    # Wrap heading deviations to [-π, π] for correct covariance computation
-    # Without this, heading deviations can be 358° instead of 2°
-    heading_deviations = wrap_angle(deviations[:, h_idx])
-    deviations = deviations.at[:, h_idx].set(heading_deviations)
-
     P_pred = jnp.tensordot(w_cov, _outer_product_batch(deviations, deviations), axes=1)
 
     # Add process noise Q using shared assembly for parity with EKF/smoothers
@@ -508,6 +501,7 @@ def predict_step(
         dt=dt_imu,
         n=n,
         has_vision=has_vision,
+        has_imu=has_imu,
         dtype=dtype,
     )
 
@@ -626,12 +620,6 @@ def update_step(
         )
         dof = jnp.where(both_leds & ~use_center, 4, 2)
 
-        knows_heading = jnp.asarray(True)
-        if heading_model is not None:
-            # Wrapped sigma points cannot express a yaw variance above π² / (n + λ).
-            # Close to that the heading is unknown, and any measured one is plausible.
-            h_idx = get_heading_index(heading_model.layout)
-            knows_heading = (n + lamb) * P_in[h_idx, h_idx] < 0.9 * jnp.pi**2
         return finish_camera_update(
             prior,
             updated,
@@ -642,123 +630,9 @@ def update_step(
             both_leds=both_leds,
             heading_model=heading_model,
             frame_idx=frame_idx,
-            update_heading=partial(update_heading, config=config),
-            knows_heading=knows_heading,
         )
 
     return lax.cond(has_led, do_update, no_update, state)
-
-
-def update_heading(
-    state: UKFState,
-    heading_model: HeadingPseudoModel,
-    frame_idx: int,
-    observation_is_valid: bool | jnp.ndarray,
-    config: UKFConfig,
-    *,
-    layout: StateLayout,
-) -> tuple[UKFState, jnp.ndarray]:
-    """Apply 1D heading pseudo-measurement update using heading model.
-
-    Parameters
-    ----------
-    state : UKFState
-        Current state (after position update).
-    heading_model : HeadingPseudoModel
-        Heading measurement model with preallocated frame data.
-    frame_idx : int
-        Current frame index.
-    observation_is_valid : bool | jnp.ndarray
-        Camera validity flag (False skips update entirely).
-    config : UKFConfig
-        UKF configuration (for UKF parameters alpha, beta, kappa).
-    layout : StateLayout
-        State index mapping.
-
-    Returns
-    -------
-    state : UKFState
-        Updated state.
-    log_likelihood : jnp.ndarray
-        Heading measurement log-likelihood (scalar), zero if not updated.
-    """
-    observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
-
-    def no_update(state_in: UKFState) -> tuple[UKFState, jnp.ndarray]:
-        return state_in, jnp.array(0.0, dtype=state_in.mean.dtype)
-
-    def do_update(state_in: UKFState) -> tuple[UKFState, jnp.ndarray]:
-        use_heading = heading_model.use_measurement(frame_idx)
-
-        def apply_update(state_valid: UKFState) -> tuple[UKFState, jnp.ndarray]:
-            m, P = state_valid.mean, state_valid.cov
-
-            # Get measurement covariance from model
-            R_mat = heading_model.meas_cov(frame_idx)  # (1, 1)
-            R_heading = R_mat[0, 0]
-
-            # 1D unscented heading update
-            n = len(m)
-            lamb = config.alpha**2 * (n + config.kappa) - n
-            w_mean, w_cov = compute_weights(n, config.alpha, config.beta, lamb)
-
-            # Generate sigma points
-            sigmas = compute_sigma_points(m, P, n, lamb)
-
-            # Transform sigma points through heading model
-            h_idx = get_heading_index(layout)
-            sigmas_heading = sigmas[:, h_idx]  # (2n+1,)
-
-            # Predicted heading using circular mean (not arithmetic mean!)
-            # For angles, we must use: atan2(Σ w_i sin(θ_i), Σ w_i cos(θ_i))
-            # Arithmetic mean fails when sigma points straddle 0°/360°
-            sin_weighted = w_mean @ jnp.sin(sigmas_heading)
-            cos_weighted = w_mean @ jnp.cos(sigmas_heading)
-            h_pred = jnp.arctan2(sin_weighted, cos_weighted)
-
-            # Get innovation from model (already angle-wrapped)
-            innovation_vec = heading_model.innovation(frame_idx, jnp.array([h_pred]))
-            innov = innovation_vec[0]
-
-            # Innovation covariance (1D)
-            # Wrap heading deviations to (-π, π] for correct angular variance.
-            # h_pred is the circular mean (atan2, always wrapped), but sigmas_heading
-            # may be on the opposite side of the ±π boundary. Without this wrap, near
-            # the wrap boundary the unwrapped deviations are ~2π instead of ~0 and
-            # S is inflated by ~(2π)², collapsing the Kalman gain toward zero.
-            # This mirrors the wrap_angle call in predict_step's covariance reconstruction.
-            heading_deviations = wrap_angle(sigmas_heading - h_pred)
-            S = jnp.dot(w_cov, heading_deviations**2) + R_heading
-
-            # Cross-covariance between state and heading measurement
-            state_deviations = sigmas - m  # (2n+1, n)
-            weighted_products = state_deviations * heading_deviations[:, None]
-            P_cross = w_cov @ weighted_products  # (n,)
-
-            # Kalman gain (n,)
-            K = P_cross / S
-
-            # Update mean
-            m_upd = m + K * innov
-
-            # Wrap heading after update
-            m_upd = m_upd.at[h_idx].set(wrap_angle(m_upd[h_idx]))
-
-            # Update covariance using explicit Joseph form for the scalar heading
-            # measurement. The measurement Jacobian is H = e_h^T.
-            n_state = P.shape[0]
-            I_minus_KH = jnp.eye(n_state, dtype=P.dtype).at[:, h_idx].add(-K)
-            P_upd = I_minus_KH @ P @ I_minus_KH.T + jnp.outer(K, K) * R_heading
-            P_upd = symmetrize(P_upd)
-
-            # Log-likelihood
-            log_lik = -0.5 * (jnp.log(2 * jnp.pi) + jnp.log(S) + innov**2 / S)
-
-            return UKFState(m_upd, P_upd), log_lik
-
-        return lax.cond(use_heading, apply_update, no_update, state_in)
-
-    return lax.cond(observation_flag, do_update, no_update, state)
 
 
 # =============================================================================
@@ -768,7 +642,6 @@ def update_heading(
 UNSCENTED_KALMAN_FILTER_STATIC_ARGNAMES = (
     "layout",
     "config_for_filter",
-    "max_events_per_frame",
 )
 # Buffer donation not beneficial: input shapes (N_cam, 2) don't match output shapes (N_cam, n)
 # XLA cannot reuse donated buffers when shapes differ. Donation only helps when input
@@ -785,14 +658,11 @@ def _unscented_kalman_filter_impl(
     Z_cam_led2_jax: jnp.ndarray,
     mask_cam_jax: jnp.ndarray,
     conf_cam_jax: jnp.ndarray | None,
-    event_source_anchors_jax: jnp.ndarray,
-    event_source_covariances_jax: jnp.ndarray,
-    event_indices_per_frame_jax: jnp.ndarray,
+    events: ResolvedEvents,
     imu_steps: ImuSteps,
     *,
     config_for_filter: UKFConfig,
     layout: StateLayout,
-    max_events_per_frame: int,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
     """Core UKF implementation staged under ``jax.jit``."""
     n_cam = int(t_cam_jax.shape[0])
@@ -818,10 +688,10 @@ def _unscented_kalman_filter_impl(
     )
 
     event_model = EventLocationModel(
-        source_anchors=event_source_anchors_jax,
-        source_covariances=event_source_covariances_jax,
+        source_anchors=events.anchors,
+        source_covariances=events.covariances,
         layout=layout,
-        max_events_per_frame=max_events_per_frame,
+        max_events_per_frame=events.indices.shape[1],
         dtype=initial_state.mean.dtype,
     )
 
@@ -840,38 +710,21 @@ def _unscented_kalman_filter_impl(
         both_leds, only_led1, only_led2, _ = camera_model.subspace(t_idx)
         frame_has_led = mask_cam_jax[t_idx] & (both_leds | only_led1 | only_led2)
 
-        # Propagate using IMU samples in this segment
-        def propagate_from_prev(state_in):
-            """Propagate from previous camera frame to current."""
-            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
-
-            # Predict forward using each IMU sample
-            def propagate_imu(state, step):
-                """Propagate state with single IMU measurement."""
-                imu_idx, dt = step
-                # Skip invalid indices
-                is_valid = imu_idx >= 0
-
-                def do_propagate(s):
-                    u = U_imu_jax[imu_idx]
-                    return predict_step(
-                        s, u, dt, config_for_filter, frame_has_led, layout=layout
-                    )
-
-                def no_propagate(s):
-                    return s
-
-                return lax.cond(is_valid, do_propagate, no_propagate, state), None
-
-            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
-            return state_out
-
-        def no_propagate(state_in):
-            """First frame: no IMU propagation."""
-            return state_in
-
-        # Use lax.cond to handle first frame
-        state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
+        state_pred = scan_imu_steps(
+            lambda state, u, step: predict_step(
+                state,
+                u,
+                step.dt,
+                config_for_filter,
+                frame_has_led,
+                has_imu=step.has_imu,
+                layout=layout,
+            ),
+            state_prev,
+            imu_steps,
+            t_idx,
+            U_imu_jax,
+        )
 
         # Camera update: LED center, then heading
         state_after_camera, log_lik_camera, rejection = update_step(
@@ -928,11 +781,11 @@ def _unscented_kalman_filter_impl(
             layout=layout,
         )
 
-        event_source_indices = event_indices_per_frame_jax[t_idx]
         state_filt, log_lik_event = update_event_location(
             state_after_zupt,
             event_model,
-            event_source_indices,
+            events.indices[t_idx],
+            events.delays[t_idx],
         )
 
         log_lik_k = log_lik_camera + log_lik_zupt + log_lik_event
@@ -1025,6 +878,7 @@ def unscented_kalman_filter(
     event_source_anchors: np.ndarray | None = None,
     event_source_covariances: np.ndarray | None = None,
     event_indices_per_frame: np.ndarray | None = None,
+    event_delays_per_frame: np.ndarray | None = None,
 ) -> UKFResult:
     """Run Unscented Kalman Filter on a full trajectory.
 
@@ -1074,6 +928,10 @@ def unscented_kalman_filter(
     event_indices_per_frame : np.ndarray | None, optional
         Padded compact source indices ``(N_cam, max_events_per_frame)``,
         sentinel ``-1`` for unused slots.
+    event_delays_per_frame : np.ndarray | None, optional
+        Time from each event to its camera frame (s), shaped like
+        ``event_indices_per_frame``. The event is compared with where the animal
+        was that long before the frame. None means zero.
 
     Returns
     -------
@@ -1161,9 +1019,6 @@ def unscented_kalman_filter(
             Z_cam_led1_jax,
             Z_cam_led2_jax,
             mask_cam_jax,
-            dt_cam=jnp.mean(
-                jnp.diff(t_cam_jax)
-            ),  # Keep as JAX scalar for JIT compatibility
             led_distance=config_for_filter.led_distance,
             layout=get_layout(config_for_filter.state_mode),
         )
@@ -1181,15 +1036,11 @@ def unscented_kalman_filter(
     # Host-side, because the number of steps depends on the timestamps
     imu_steps = compute_imu_steps(t_imu, t_cam)
 
-    (
-        event_source_anchors_jax,
-        event_source_covariances_jax,
-        event_indices_per_frame_jax,
-        max_events_per_frame,
-    ) = resolve_event_inputs(
+    events = resolve_event_inputs(
         event_source_anchors,
         event_source_covariances,
         event_indices_per_frame,
+        event_delays_per_frame,
         n_cam=int(t_cam_jax.shape[0]),
         func_name="unscented_kalman_filter",
     )
@@ -1213,13 +1064,10 @@ def unscented_kalman_filter(
         Z_cam_led2_jax,
         mask_cam_jax,
         conf_cam_jax,
-        event_source_anchors_jax,
-        event_source_covariances_jax,
-        event_indices_per_frame_jax,
+        events,
         imu_steps,
         config_for_filter=config_for_filter,
         layout=layout,
-        max_events_per_frame=max_events_per_frame,
     )
 
     return UKFResult(

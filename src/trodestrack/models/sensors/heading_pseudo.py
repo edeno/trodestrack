@@ -16,7 +16,7 @@ Design
 References
 ----------
 - filter_common.py: prepare_heading_measurement
-- ekf.py: update_heading
+- filter_update.py: update_heading
 """
 
 from __future__ import annotations

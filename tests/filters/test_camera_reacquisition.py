@@ -407,6 +407,10 @@ def test_rat_is_found_again_where_it_rests(
 ) -> None:
     """Zero-velocity updates must not hold the estimate where the rat was."""
 
+    # Little process noise, so that the camera is a surprise after the gap as well
+    config = dataclasses.replace(
+        _config(config_class, state_mode), process_noise_vel=0.005
+    )
     recording = _recording()
     moved = recording.t_cam > 5.0
     recording = recording._replace(center=np.where(moved[:, None], [0.8, 0.0], 0.0))
@@ -415,7 +419,7 @@ def test_rat_is_found_again_where_it_rests(
     tracked = _track(
         run_filter,
         run_smoother,
-        _config(config_class, state_mode),
+        config,
         recording,
         seen_center=np.where(hidden[:, None], np.nan, recording.center),
     )

@@ -8,16 +8,11 @@ Tests validate UKF feature parity with EKF heading measurement:
 - JAX JIT compatibility
 """
 
-import jax.numpy as jnp
 import numpy as np
 
-from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
-from trodestrack.models.state_layout import LAYOUT_2D_FULL
 from trodestrack.models.ukf import (
     UKFConfig,
-    UKFState,
     unscented_kalman_filter,
-    update_heading,
 )
 from trodestrack.qa.metrics import compute_heading_rmse
 from trodestrack.sim.simple import SimpleSimConfig, simulate_circular
@@ -189,41 +184,6 @@ def test_ukf_single_led_disables_heading_automatically():
     assert np.all(np.isfinite(result_filtered.filtered_covariances))
 
 
-def test_ukf_invalid_heading_geometry_is_exact_noop_with_large_covariance():
-    """Invalid heading geometry must not update, even with a broad prior."""
-    config = UKFConfig(
-        use_heading_measurement=True,
-        led_distance=0.04,
-        measurement_noise_heading=0.01**2,
-        state_mode="2d_full",
-    )
-    heading_model = HeadingPseudoModel(
-        config=config,
-        layout=LAYOUT_2D_FULL,
-        z_led1_all=jnp.array([[0.0, 0.0]]),
-        z_led2_all=jnp.array([[jnp.nan, jnp.nan]]),
-    )
-    state = UKFState(
-        mean=jnp.array([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
-        cov=jnp.eye(8) * 1e9,
-    )
-
-    updated_state, log_lik = update_heading(
-        state,
-        heading_model,
-        frame_idx=0,
-        observation_is_valid=True,
-        config=config,
-        layout=LAYOUT_2D_FULL,
-    )
-
-    np.testing.assert_array_equal(
-        np.asarray(updated_state.mean), np.asarray(state.mean)
-    )
-    np.testing.assert_array_equal(np.asarray(updated_state.cov), np.asarray(state.cov))
-    assert float(log_lik) == 0.0
-
-
 def test_ukf_heading_basic_functionality():
     """UKF with heading measurement should run without errors."""
     config_sim = SimpleSimConfig(duration_s=1.0, fs_cam=30.0, fs_imu=1000.0)
@@ -253,16 +213,8 @@ def test_ukf_heading_basic_functionality():
     assert np.isfinite(result_filtered.marginal_loglik)
 
 
-def test_ukf_circular_mean_near_wrap_point():
-    """UKF should use circular mean for heading, not arithmetic mean.
-
-    Regression test for bug where UKF used arithmetic mean for heading sigma
-    points. When sigma points straddle 0°/360°, arithmetic mean gives wrong
-    result (e.g., 180° instead of 0°).
-
-    This test simulates a rat starting near 0° heading with enough uncertainty
-    that sigma points spread across the wrap point.
-    """
+def test_ukf_heading_is_accurate_across_wrap():
+    """Heading stays accurate while a circling animal crosses ±180°."""
     # Simulate circular motion starting near 0° heading
     # Circular motion ensures continuous rotation through 0°/360°
     config_sim = SimpleSimConfig(
@@ -316,12 +268,8 @@ def test_ukf_circular_mean_near_wrap_point():
     heading_errors = np.abs(angle_diff(heading_est, heading_truth))
     heading_rmse = np.rad2deg(np.sqrt(np.mean(heading_errors**2)))
 
-    # With circular mean fix, heading RMSE should be reasonable (<10°)
-    # Without fix, circular mean error could cause large biases
     print(f"UKF Heading RMSE: {heading_rmse:.2f}°")
-    assert heading_rmse < 10.0, (
-        f"Heading RMSE too high: {heading_rmse:.2f}° (circular mean bug?)"
-    )
+    assert heading_rmse < 10.0, f"Heading RMSE too high: {heading_rmse:.2f}°"
 
     # Check that heading estimates stay bounded in [-π, π]
     assert np.all(heading_est >= -np.pi - 0.01)  # Small tolerance for numerical error

@@ -157,9 +157,7 @@ def test_initialize_state_vision_only_layout() -> None:
     led2 = jnp.array([[0.14, 0.2], [jnp.nan, jnp.nan]], dtype=jnp.float32)
     mask = jnp.array([True, False])
 
-    state = initialize_state(
-        led1, led2, mask, dt_cam=jnp.array(1 / 30.0), led_distance=0.04, layout=layout
-    )
+    state = initialize_state(led1, led2, mask, led_distance=0.04, layout=layout)
 
     # Expect 5D state for vision_only
     assert state.mean.shape[0] == layout.n == 5
@@ -847,6 +845,137 @@ def test_quaternion_translation_jacobian_chains_through_gyro_step() -> None:
         np.asarray(F_auto[np.ix_(rows, cols)]),
         atol=1e-2,
     )
+
+
+def test_quaternion_translation_jacobian_includes_gyro_bias() -> None:
+    """The gyro bias turns the head, which redirects the measured acceleration."""
+    layout = get_layout("3d_cam_6dof_imu")
+    mean = jnp.zeros(layout.n)
+    quat = quaternion_from_rotation_vector(jnp.array([0.4, -0.2, 0.7]))
+    mean = mean.at[jnp.array(layout.heading_idx)].set(quat)
+    u_imu = jnp.array([0.02, -0.01, 0.03, 0.4, -0.1, 9.9])
+    dt, damping = 0.01, 0.2
+
+    def transition(x):
+        return dynamics_function(
+            x, u_imu, dt, damping, layout, enable_experimental_accel_translation=True
+        )
+
+    expected = jax.jacfwd(transition)(mean)
+    actual = build_quaternion_transition_jacobian(
+        mean,
+        transition(mean),
+        dt,
+        damping,
+        layout,
+        u_imu=u_imu,
+        enable_experimental_accel_translation=True,
+    )
+
+    for rows in (layout.vel_idx, layout.pos_idx):
+        block = np.ix_(rows, layout.bias_gyro_idx)
+        expected_block = np.asarray(expected)[block]
+        largest = np.abs(expected_block).max()
+        assert largest > 0.0
+        np.testing.assert_allclose(
+            np.asarray(actual)[block], expected_block, atol=0.01 * largest
+        )
+
+
+@pytest.mark.parametrize(
+    ("state_mode", "n_channels"),
+    [
+        ("2d_full", 3),
+        ("2d_cam_3d_imu", 4),
+        ("2d_cam_6dof_imu_orientation", 6),
+        ("3d_cam_6dof_imu", 6),
+    ],
+)
+def test_without_imu_the_state_keeps_its_motion_whatever_its_biases(
+    state_mode: str, n_channels: int
+) -> None:
+    layout = get_layout(state_mode)
+    bias_idx = jnp.array((*layout.bias_gyro_idx, *layout.bias_accel_idx))
+    mean = jnp.zeros(layout.n).at[jnp.array(layout.vel_idx)].set(0.3)
+    mean = mean.at[bias_idx].set(0.2)
+    if layout.has_quaternion_orientation:
+        turned = quaternion_from_rotation_vector(jnp.array([0.4, -0.2, 0.7]))
+        mean = mean.at[jnp.array(layout.heading_idx)].set(turned)
+    else:
+        mean = mean.at[layout.heading_idx].set(2.0)
+    config = EKFConfig(
+        state_mode=state_mode,
+        enable_experimental_accel_translation=True,
+        imu_gravity_body=(0.5, -0.3, 9.7),
+        damping_coeff=0.0,
+    )
+
+    predicted = predict_step(
+        FilterState(mean, jnp.eye(layout.n) * 0.01),
+        jnp.full(n_channels, 5.0),
+        0.05,
+        config,
+        has_imu=False,
+        layout=layout,
+    )
+
+    pos_idx = jnp.array(layout.pos_idx)
+    expected = mean.at[pos_idx].add(0.3 * 0.05)
+    np.testing.assert_allclose(predicted.mean, expected, atol=1e-5)
+    # The biases explain nothing, so they stay uncorrelated with everything else
+    others = np.setdiff1d(np.arange(layout.n), np.asarray(bias_idx))
+    coupling = np.asarray(predicted.cov)[np.ix_(others, np.asarray(bias_idx))]
+    np.testing.assert_allclose(coupling, 0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "state_mode", ["2d_cam_6dof_imu_orientation", "3d_cam_6dof_imu"]
+)
+def test_camera_frames_do_not_repeat_a_gravity_measurement(state_mode: str) -> None:
+    """A sample held up to extra camera frames says nothing new about tilt."""
+    layout = get_layout(state_mode)
+    roll = layout.heading_idx[1]
+    # Without gyro noise, splitting a step changes nothing else about the tilt.
+    config = EKFConfig(
+        state_mode=state_mode,
+        process_noise_heading=0.0,
+        imu_gyro_noise_density=0.0,
+        enable_zupt=False,
+    )
+    t_imu = np.array([0.0, 0.01])
+    u_imu = np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 9.81], (2, 1))
+    mean = jnp.zeros(layout.n).at[layout.heading_idx[0]].set(1.0)
+    prior = FilterState(mean, jnp.eye(layout.n) * 0.01)
+
+    def tilt_variance(n_frames: int) -> float:
+        t_cam = np.linspace(0.0, 0.01, n_frames)
+        if state_mode.startswith("2d"):
+            hidden = np.full((n_frames, 2), np.nan)
+            result = extended_kalman_filter(
+                config,
+                t_imu,
+                u_imu,
+                t_cam,
+                hidden,
+                hidden,
+                np.zeros(n_frames, dtype=bool),
+                initial_state=prior,
+            )
+        else:
+            result = extended_kalman_filter_3d(
+                config,
+                t_imu,
+                u_imu,
+                t_cam,
+                np.full((n_frames, 2, 3), np.nan),
+                np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]]),
+                initial_state=prior,
+            )
+        return float(result.filtered_covariances[-1, roll, roll])
+
+    once = tilt_variance(2)
+    assert once < 0.9 * 0.01  # the one real sample does count
+    assert tilt_variance(5) == pytest.approx(once, rel=0.005)
 
 
 def test_ekf_3d_iekf_iterations_do_not_recount_linear_measurement() -> None:

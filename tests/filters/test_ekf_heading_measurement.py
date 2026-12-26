@@ -514,7 +514,9 @@ def test_single_led_disables_heading_automatically() -> None:
         "Heading variance should be finite (no NaN/inf)"
     )
     assert np.all(heading_var > 0), "Heading variance should remain positive"
-    assert np.all(heading_var < 1.0), "Heading variance should not explode"
+    # One LED says nothing about heading at first, so the variance starts near
+    # the prior of (pi/2)**2 and must not grow beyond it.
+    assert np.all(heading_var <= (np.pi / 2) ** 2), "Heading variance grew"
 
 
 def test_jax_jit_compatibility() -> None:

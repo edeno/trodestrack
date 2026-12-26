@@ -9,7 +9,7 @@ indexer here only care about ``source_id`` and the active edge configured for
 each source. ``per_frame_event_indices`` returns a dense
 ``(n_cam, max_events_per_frame)`` array of compact source indices (or ``-1``
 for padded slots) that the EKF event-update path consumes inside a JIT'd
-``lax.scan``.
+``lax.scan``, together with the time from each event to its frame.
 """
 
 from __future__ import annotations
@@ -162,7 +162,7 @@ def per_frame_event_indices(
     source_active_edges: Mapping[int, int],
     source_id_to_index: Mapping[int, int],
     max_events_per_frame: int,
-) -> tuple[np.ndarray, dict[str, object]]:
+) -> tuple[np.ndarray, np.ndarray, dict[str, object]]:
     """Bucket TTL events into camera frames as compact source indices.
 
     Each event is assigned to the camera frame ``k`` whose interval
@@ -190,6 +190,8 @@ def per_frame_event_indices(
     -------
     indices : np.ndarray, shape (n_cam, max_events_per_frame)
         Compact source indices, padded with ``-1``.
+    delays : np.ndarray, shape (n_cam, max_events_per_frame)
+        Time from each event to its camera frame (s), zero where padded.
     diagnostics : dict[str, object]
         Per-source kept/dropped accounting with keys ``n_events_total``,
         ``n_dropped_edge_mismatch``, ``n_dropped_before_t_cam``,
@@ -212,6 +214,7 @@ def per_frame_event_indices(
 
     n_cam = int(t_cam.shape[0])
     out = np.full((n_cam, max_events_per_frame), PAD_SENTINEL, dtype=np.int32)
+    delays = np.zeros((n_cam, max_events_per_frame), dtype=np.float32)
     n_events_total = int(t_evt.size)
     per_source_kept: dict[int, int] = {int(sid): 0 for sid in source_id_to_index}
 
@@ -242,7 +245,7 @@ def per_frame_event_indices(
                 UserWarning,
                 stacklevel=3,
             )
-        return out, _build_diagnostics(0, 0, 0, 0)
+        return out, delays, _build_diagnostics(0, 0, 0, 0)
 
     unknown = sorted({int(s) for s in source_id if int(s) not in source_id_to_index})
     if unknown:
@@ -271,21 +274,13 @@ def per_frame_event_indices(
 
     n_events_kept_total = int(frame_idx.size)
     if n_events_kept_total == 0:
-        if n_events_total > 0:
-            raise ValueError(
-                f"All {n_events_total} TTL events were dropped (edge mismatch: "
-                f"{n_dropped_edge_mismatch}, before t_cam: "
-                f"{n_dropped_before_t_cam}, after t_cam: "
-                f"{n_dropped_after_t_cam}). Check that the configured "
-                "active_edge matches your source, and that the IMU/camera "
-                "clock-offset is correct."
-            )
-        # Defensive: n_events_total == 0 was already returned above.
-        return out, _build_diagnostics(
-            n_dropped_edge_mismatch,
-            n_dropped_before_t_cam,
-            n_dropped_after_t_cam,
-            0,
+        raise ValueError(
+            f"All {n_events_total} TTL events were dropped (edge mismatch: "
+            f"{n_dropped_edge_mismatch}, before t_cam: "
+            f"{n_dropped_before_t_cam}, after t_cam: "
+            f"{n_dropped_after_t_cam}). Check that the configured "
+            "active_edge matches your source, and that the IMU/camera "
+            "clock-offset is correct."
         )
 
     # Tally kept events per user-facing source id.
@@ -313,6 +308,8 @@ def per_frame_event_indices(
         count=sorted_sids.size,
     )
     out[sorted_frames, slot] = compact
+    sorted_times = t_evt_kept[valid][order]
+    delays[sorted_frames, slot] = t_cam[sorted_frames] - sorted_times
 
     zero_kept_sources = sorted(
         sid for sid, kept in per_source_kept.items() if kept == 0
@@ -327,9 +324,13 @@ def per_frame_event_indices(
             stacklevel=3,
         )
 
-    return out, _build_diagnostics(
-        n_dropped_edge_mismatch,
-        n_dropped_before_t_cam,
-        n_dropped_after_t_cam,
-        n_events_kept_total,
+    return (
+        out,
+        delays,
+        _build_diagnostics(
+            n_dropped_edge_mismatch,
+            n_dropped_before_t_cam,
+            n_dropped_after_t_cam,
+            n_events_kept_total,
+        ),
     )

@@ -48,14 +48,14 @@ def test_low_confidence_increases_uncertainty() -> None:
 
     Acceptance criterion: low-confidence measurements should be trusted
     less, resulting in larger posterior covariance.
-
-    Currently FAILS because conf_cam is not wired through.
     """
     # Simulate stationary scenario
     config_sim = SimpleSimConfig(duration_s=2.0, fs_imu=200.0, fs_cam=30.0)
     sim = simulate_stationary(config=config_sim, seed=42)
 
+    # A single LED leaves the heading, and with it the center, unknown however good it is
     config = EKFConfig(state_mode="2d_full")
+    led2 = sim["Z_cam_led1"] + np.array([config.led_distance, 0.0])
     N_cam = len(sim["t_cam_exp"])
 
     # Run 1: High confidence (default)
@@ -66,7 +66,7 @@ def test_low_confidence_increases_uncertainty() -> None:
         U_imu=sim["U_imu"],
         t_cam=sim["t_cam_exp"],
         Z_cam_led1=sim["Z_cam_led1"],
-        Z_cam_led2=sim["Z_cam_led2"],
+        Z_cam_led2=led2,
         mask_cam=sim["mask_cam"],
         conf_cam=conf_high,
     )
@@ -79,7 +79,7 @@ def test_low_confidence_increases_uncertainty() -> None:
         U_imu=sim["U_imu"],
         t_cam=sim["t_cam_exp"],
         Z_cam_led1=sim["Z_cam_led1"],
-        Z_cam_led2=sim["Z_cam_led2"],
+        Z_cam_led2=led2,
         mask_cam=sim["mask_cam"],
         conf_cam=conf_low,
     )

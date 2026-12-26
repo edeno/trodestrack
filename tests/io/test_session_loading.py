@@ -84,7 +84,7 @@ outputs:
     assert session.Z_cam_led2.shape == (3, 2)
     assert session.mask_cam.tolist() == [True, True, True]
     assert session.led_distance == pytest.approx(0.04)
-    assert session.diagnostics["loader"]["sample_hold_strategy"] == "gyro_z_change"
+    assert session.diagnostics["loader"]["sample_hold_strategy"] == "any_gyro_change"
 
 
 def test_orientation_mode_keeps_six_channel_imu(tmp_path):
@@ -163,11 +163,18 @@ inputs:
   camera_mask: input/mask.txt
 outputs:
   output_dir: run
+imu:
+  time_offset_s: 0.5
+camera:
+  time_offset_s: -0.25
 """.lstrip()
     )
 
     session = load_session(load_session_config(config_path))
     write_session_diagnostics(session, tmp_path / "run")
+
+    np.testing.assert_allclose(session.t_imu, [0.5, 0.51, 0.52])
+    np.testing.assert_allclose(session.t_cam, [-0.25, -0.217])
 
     assert session.diagnostics["loader"]["format"] == "prepared_arrays"
     assert (tmp_path / "run" / "session_diagnostics.json").exists()
@@ -1266,6 +1273,10 @@ def test_index_or_time_column_raises_when_time_missing():
     )
     result_idx = _index_or_time_column(df_time_index, source="test")
     np.testing.assert_array_equal(result_idx, np.array([0.0, 0.01, 0.02]))
+
+    datetimes = pd.date_range("2024-01-01", periods=3, freq="10ms")
+    with pytest.raises(ValueError, match="seconds"):
+        _index_or_time_column(pd.DataFrame({"time": datetimes}), source="test")
 
     df_unnamed_index = pd.DataFrame({"x": [1.0, 2.0, 3.0]})
     with pytest.raises(ValueError, match="missing required 'time' column"):

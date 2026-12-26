@@ -20,15 +20,15 @@ camera:
   led2_y_column: yloc2
 
 imu:
-  sample_hold_strategy: gyro_z_change
+  sample_hold_strategy: any_gyro_change
   # Older headstages; newer modular stacking headstages need 0.0153.
   gyro_scale_dps_per_lsb: 0.070
   accel_scale_g_per_lsb: 0.000061
   # Copy the rotation from ``imu_calibration_report.txt`` if a run is refused
   # because of the mounting, or before enabling accel-driven translation.
   # sensor_to_body_rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-  # Added to IMU timestamps. To remove a yaw-rate lag shown in
-  # ``imu_calibration_report.txt``, use its negative.
+  # Added to IMU timestamps. A run is refused, with the value to use, if the gyro
+  # lags or leads the LEDs by more than calibration_max_lag_s (0.1 s).
   # time_offset_s: 0.0
   mode: 3d
   run_calibration: true
