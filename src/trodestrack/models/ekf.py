@@ -1490,6 +1490,10 @@ def _orientation_from_leds(leds_world: np.ndarray, leds_body: np.ndarray) -> Rot
     return rotation
 
 
+def _centered(points: np.ndarray) -> np.ndarray:
+    return points - points.mean(axis=0)
+
+
 def _initialize_3d_state(
     Z_cam_leds: jnp.ndarray,
     led_offsets_body: jnp.ndarray,
@@ -1507,50 +1511,35 @@ def _initialize_3d_state(
         valid_leds = valid_leds & mask_cam_leds
 
     counts = np.asarray(jnp.sum(valid_leds, axis=1))
-    frame_idx = int(np.argmax(np.minimum(counts, 2)))
-    has_valid = bool(counts[frame_idx] > 0)
+    position_frame = int(np.argmax(counts >= 1))
+    orientation_frame = int(np.argmax(counts >= 2))
 
     mean = jnp.zeros(layout.n)
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
     pos_idx = jnp.array(layout.pos_idx, dtype=jnp.int32)
     orientation = Rotation.identity()
 
-    if has_valid:
-        frame_valid = valid_leds[frame_idx]
-        denom = jnp.maximum(jnp.sum(frame_valid), 1)
-        centroid_world = (
-            jnp.sum(
-                jnp.where(frame_valid[:, None], Z_cam_leds[frame_idx], 0.0),
-                axis=0,
-            )
-            / denom
+    if counts[orientation_frame] >= 2:
+        valid = np.asarray(valid_leds[orientation_frame])
+        orientation = _orientation_from_leds(
+            _centered(np.asarray(Z_cam_leds[orientation_frame])[valid]),
+            _centered(np.asarray(led_offsets_body)[valid]),
         )
-        centroid_body = (
-            jnp.sum(
-                jnp.where(frame_valid[:, None], led_offsets_body, 0.0),
-                axis=0,
-            )
-            / denom
+    if counts[position_frame] >= 1:
+        valid = np.asarray(valid_leds[position_frame])
+        from_center = orientation.apply(np.asarray(led_offsets_body)[valid])
+        position = np.mean(
+            np.asarray(Z_cam_leds[position_frame])[valid] - from_center, axis=0
         )
-        if counts[frame_idx] >= 2:
-            orientation = _orientation_from_leds(
-                np.asarray(Z_cam_leds[frame_idx] - centroid_world)[frame_valid],
-                np.asarray(led_offsets_body - centroid_body)[frame_valid],
-            )
-        mean = mean.at[pos_idx].set(
-            centroid_world - jnp.asarray(orientation.apply(np.asarray(centroid_body)))
-        )
-    mean = mean.at[quat_idx].set(jnp.asarray(orientation.as_quat(scalar_first=True)))
+        mean = mean.at[pos_idx].set(jnp.asarray(position, dtype=mean.dtype))
+    # SciPy puts the scalar last
+    mean = mean.at[quat_idx].set(jnp.asarray(np.roll(orientation.as_quat(), 1)))
 
-    # Position / velocity prior tightness depends on whether we actually
-    # observed an LED in this frame. With ``has_valid`` the centroid is a
-    # good initial guess (5 cm std). Without it the mean is the arbitrary
-    # origin, and the prior must advertise that arbitrariness via wide
-    # variance — otherwise downstream camera updates anchor against a
-    # falsely-confident origin (verified: pre-fix returned origin with
-    # 0.05² position variance even when no LEDs were observed).
-    pos_var = 0.05**2 if has_valid else 10.0**2
-    vel_var = 0.2**2 if has_valid else 1.0**2
+    # Seen only later, the animal may have been anywhere in the first frame. Claiming
+    # otherwise makes the filter hold on to the guess and reject correct LEDs.
+    starts_visible = counts[0] >= 1
+    pos_var = 0.05**2 if starts_visible else 10.0**2
+    vel_var = 0.2**2 if starts_visible else 1.0**2
 
     cov = jnp.eye(layout.n) * 1.0
     for idx in layout.pos_idx:
@@ -1558,7 +1547,7 @@ def _initialize_3d_state(
     for idx in layout.vel_idx:
         cov = cov.at[idx, idx].set(vel_var)
     # Half of an angle's deviation, for each quaternion component
-    angle_std = 0.5 if counts[frame_idx] >= 2 else np.pi / 2
+    angle_std = 0.5 if counts[0] >= 2 else np.pi / 2
     for idx in layout.heading_idx:
         cov = cov.at[idx, idx].set((0.5 * angle_std) ** 2)
     for idx in layout.bias_gyro_idx:

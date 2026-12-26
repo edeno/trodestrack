@@ -72,8 +72,9 @@ def test_first_frame_is_used_once(run_filter, config) -> None:
 
 @pytest.mark.parametrize("yaw_deg", [0.0, 90.0, 180.0, -120.0])
 @pytest.mark.parametrize("n_leds", [2, 3])
+@pytest.mark.parametrize("single_led_frames", [0, 1])
 def test_3d_filter_starts_from_the_observed_orientation(
-    yaw_deg: float, n_leds: int
+    yaw_deg: float, n_leds: int, single_led_frames: int
 ) -> None:
     """An animal that faces away from +x must not start half a turn off."""
     offsets = np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.02, 0.02]])
@@ -84,6 +85,7 @@ def test_3d_filter_starts_from_the_observed_orientation(
     t_imu = np.arange(400) / 200.0
     leds = truth.apply(offsets) + np.array([0.5, 0.4, 0.1])
     leds = leds[None] + rng.normal(scale=0.002, size=(t_cam.size, n_leds, 3))
+    leds[:single_led_frames, 1:] = np.nan
     U_imu = np.zeros((t_imu.size, 6))
     U_imu[:, 5] = 9.80665
 
@@ -168,3 +170,31 @@ def test_start_is_unknown_while_the_leds_are_hidden(
     claimed_sd = np.sqrt(np.asarray(result.filtered_covariances)[:, 0, 0])
     assert np.all(error[~visible] < 3.0 * claimed_sd[~visible])
     assert np.max(error[visible]) < 0.02
+
+
+@pytest.mark.parametrize("n_leds_before", [0, 1])
+@pytest.mark.parametrize("pair_from_s", [0.5, 5.0])
+def test_3d_start_does_not_borrow_a_later_position(
+    n_leds_before: int, pair_from_s: float
+) -> None:
+    """The first complete LED pair shows where the animal is then, not at the start."""
+    offsets = np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]])
+    t_cam = np.arange(0.0, pair_from_s + 1.0, 1.0 / 30.0)
+    t_imu = np.arange(0.0, pair_from_s + 1.0, 1.0 / 200.0)
+    truth = np.column_stack([0.3 * t_cam, np.zeros((t_cam.size, 2))])
+    rng = np.random.default_rng(0)
+    leds = truth[:, None] + offsets + rng.normal(scale=0.001, size=(t_cam.size, 2, 3))
+    before = t_cam < pair_from_s
+    leds[before, n_leds_before:] = np.nan
+    U_imu = np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 9.81], (t_imu.size, 1))
+
+    result = extended_kalman_filter_3d(
+        EKFConfig(state_mode="3d_cam_6dof_imu"), t_imu, U_imu, t_cam, leds, offsets
+    )
+
+    error = np.linalg.norm(np.asarray(result.filtered_means)[:, :3] - truth, axis=1)
+    claimed_sd = np.sqrt(np.asarray(result.filtered_covariances)[:, 0, 0])
+    assert np.all(error[before] < 3.0 * claimed_sd[before])
+    # One LED of unknown side leaves the center uncertain by the LED's offset
+    seen = np.ones(t_cam.size, dtype=bool) if n_leds_before else ~before
+    assert np.max(error[seen]) < 0.05
