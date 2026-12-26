@@ -487,3 +487,42 @@ def test_heading_is_corrected_although_one_led_flickers(
 
     error = np.angle(np.exp(1j * (tracked.yaw - heading)))
     assert np.rad2deg(np.abs(error[recording.t_cam > 9.5])).max() < 5.0
+
+
+@pytest.mark.parametrize(
+    ("run_filter", "config_class"),
+    [
+        pytest.param(extended_kalman_filter, EKFConfig, id="ekf"),
+        pytest.param(unscented_kalman_filter, UKFConfig, id="ukf"),
+    ],
+)
+@pytest.mark.parametrize("state_mode", ["2d_full", "2d_cam_3d_imu"])
+def test_gravity_of_a_tilted_head_does_not_carry_the_estimate_away(
+    run_filter, config_class, state_mode: str
+) -> None:
+    """These modes take the gravity of a tilted head for acceleration."""
+
+    recording = _recording(20.0)
+    layout = get_layout(state_mode)
+    tilted = (recording.t_imu > 5.0) & (recording.t_imu < 15.0)
+    imu = np.zeros((recording.t_imu.size, 1 + len(layout.bias_accel_idx)))
+    imu[tilted, 1] = 9.81 * np.sin(np.deg2rad(45.0))
+    if state_mode == "2d_cam_3d_imu":
+        imu[:, 3] = 9.81 * np.where(tilted, np.cos(np.deg2rad(45.0)), 1.0)
+    half = np.array([0.5 * SPACING, 0.0])
+    reflected = (recording.t_cam > 7.0) & (recording.t_cam < 7.5)
+    seen = recording.center + np.where(reflected[:, None], [0.0, 1.5], 0.0)
+
+    result = run_filter(
+        _config(config_class, state_mode),
+        recording.t_imu,
+        imu,
+        recording.t_cam,
+        seen - half,
+        seen + half,
+        np.ones(recording.t_cam.size, dtype=bool),
+    )
+
+    assert np.asarray(result.camera_rejected)[reflected].all()
+    position = np.asarray(result.filtered_means)[:, :2]
+    assert np.linalg.norm(position, axis=1).max() < 0.3
