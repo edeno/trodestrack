@@ -646,7 +646,6 @@ def test_ukf_heading_respects_camera_mask(ukf_config):
         heading_model,
         frame_idx=0,
         observation_is_valid=False,
-        config=config_with_heading,
         layout=LAYOUT_2D_FULL,
     )
     np.testing.assert_allclose(
@@ -663,7 +662,6 @@ def test_ukf_heading_respects_camera_mask(ukf_config):
         heading_model,
         frame_idx=0,
         observation_is_valid=True,
-        config=config_with_heading,
         layout=LAYOUT_2D_FULL,
     )
     assert np.abs(state_updated.mean[4]) < np.abs(base_state.mean[4]), (

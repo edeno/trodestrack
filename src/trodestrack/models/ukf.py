@@ -33,6 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array, lax, tree_util, vmap
 
+from trodestrack.models.ekf import update_heading
 from trodestrack.models.filter_common import (
     FilterCoreConfig,
     FilterState,
@@ -79,10 +80,11 @@ class UKFConfig(FilterCoreConfig):
 
     Parameters
     ----------
-    alpha : float, default 1.732
-        Sigma-point spread parameter. Larger (≈√3) captures stronger
-        nonlinearities; smaller spreads concentrate the sigma points near
-        the mean, but values that drive ``(n + λ) = α²(n + κ)`` below
+    alpha : float, default 0.5
+        Sigma-point spread parameter. The sigma points sit ``α√(n + κ)`` standard
+        deviations from the mean: about 1.6 by default for ``n=10``. Before the
+        LEDs show the heading its standard deviation is about 1.6 rad, so much
+        wider points wrap past ±π and misrepresent it. Values that drive ``(n + λ) = α²(n + κ)`` below
         ``_MIN_N_PLUS_LAMBDA = 1e-2`` are rejected by ``__post_init__``
         because the central weight ``w_mean[0] = λ/(n+λ)`` blows up and
         covariance reconstruction loses precision. With ``kappa=0`` and
@@ -90,18 +92,18 @@ class UKFConfig(FilterCoreConfig):
         ``(n+λ) ≈ 1e-5`` and is rejected.
     beta : float, default 2.0
         Prior knowledge parameter (2 is optimal for Gaussian priors).
-    kappa : float, default 1.0
+    kappa : float, default 0.0
         Secondary scaling parameter.
 
     Notes
     -----
-    Use ``UKFConfig.conservative()`` for numerically safer presets, or
-    ``UKFConfig.aggressive()`` for stronger nonlinearity capture.
+    ``UKFConfig.conservative()`` spells out the default spread;
+    ``UKFConfig.aggressive()`` spreads the points 5.7 standard deviations.
     """
 
-    alpha: float = 1.732
+    alpha: float = 0.5
     beta: float = 2.0
-    kappa: float = 1.0
+    kappa: float = 0.0
 
     # Floor on (n + λ) = α²(n + κ). Below this, sigma-point weights
     # w_mean[0] = λ/(n+λ) exceed ≈100 in magnitude and covariance
@@ -174,17 +176,11 @@ class UKFConfig(FilterCoreConfig):
 
     @classmethod
     def conservative(cls, **kwargs) -> UKFConfig:
-        """Conservative UKF preset with moderate spread for numerical stability.
+        """UKF preset with the default sigma-point spread, stated explicitly.
 
-        Uses alpha=0.5 and kappa=0, giving (n + λ) = 0.25·n. Sigma points stay
-        closer to the mean than the default, which dampens nonlinearity
-        distortion, while keeping weights at O(1) magnitude (w_mean[0] ≈ -3 at
-        n=10) so covariance reconstruction stays stable.
-
-        Recommended for:
-            - High-rate IMU (>200 Hz) with small dt
-            - Initial development/debugging
-            - When encountering numerical instabilities
+        Uses alpha=0.5 and kappa=0, giving (n + λ) = 0.25·n. Sigma points sit 1.6
+        standard deviations from the mean at n=10, and the weights stay at O(1)
+        magnitude (w_mean[0] = -3) so covariance reconstruction is stable.
 
         Parameters
         ----------
@@ -203,15 +199,13 @@ class UKFConfig(FilterCoreConfig):
 
     @classmethod
     def aggressive(cls, **kwargs) -> UKFConfig:
-        """Aggressive UKF preset with large alpha for capturing nonlinearity.
+        """UKF preset with widely spread sigma points.
 
-        Uses alpha=sqrt(3) to spread sigma points widely, better approximating
-        the distribution after nonlinear transformations. May induce numerical
-        strain for poorly-conditioned covariances.
-        Recommended for:
-            - Low-rate IMU or long dt
-            - Strong nonlinearities (fast rotations)
-            - Well-tuned noise parameters
+        Uses alpha=sqrt(3) and kappa=1, which puts the points 5.7 standard
+        deviations from the mean at n=10. Suitable only while the heading is known
+        to within about 0.5 rad; beyond that the points wrap past ±π and the
+        position updates misjudge the heading. Avoid it with one LED or when
+        recordings start with hidden LEDs.
 
         Parameters
         ----------
@@ -470,25 +464,17 @@ def predict_step(
 
     sigmas_prop = vmap(f)(sigmas)  # (2n+1, n)
 
+    # The dynamics add to the heading without wrapping it, so the propagated points
+    # still differ from each other by true angles. Average those plainly and wrap only
+    # the result: a circular mean, or wrapping each deviation, would understate a wide
+    # heading uncertainty.
     m_pred = jnp.tensordot(w_mean, sigmas_prop, axes=1)
-
-    # Fix heading component using circular mean
-    # Arithmetic mean fails for angles when sigma points straddle 0°/360°
+    deviations = sigmas_prop - m_pred
     h_idx = get_heading_index(layout)
-    sigmas_heading_prop = sigmas_prop[:, h_idx]
-    sin_weighted = w_mean @ jnp.sin(sigmas_heading_prop)
-    cos_weighted = w_mean @ jnp.cos(sigmas_heading_prop)
-    m_pred = m_pred.at[h_idx].set(jnp.arctan2(sin_weighted, cos_weighted))
+    m_pred = m_pred.at[h_idx].set(wrap_angle(m_pred[h_idx]))
 
     # Reconstruct predicted covariance
     # Cov = Σ w_cov[i] * (sigma_prop[i] - m_pred) * (sigma_prop[i] - m_pred)^T
-    deviations = sigmas_prop - m_pred
-
-    # Wrap heading deviations to [-π, π] for correct covariance computation
-    # Without this, heading deviations can be 358° instead of 2°
-    heading_deviations = wrap_angle(deviations[:, h_idx])
-    deviations = deviations.at[:, h_idx].set(heading_deviations)
-
     P_pred = jnp.tensordot(w_cov, _outer_product_batch(deviations, deviations), axes=1)
 
     # Add process noise Q using shared assembly for parity with EKF/smoothers
@@ -641,17 +627,10 @@ def update_step(
             heading_model,
             frame_idx,
             use_heading,
-            config,
             layout=heading_model.layout,
         )
-        # Wrapped sigma points cannot express a yaw variance above π² / (n + λ).
-        # Close to that the heading is unknown, and any measured one is plausible.
-        h_idx = get_heading_index(heading_model.layout)
-        knows_heading = (n + lamb) * P_in[h_idx, h_idx] < 0.9 * jnp.pi**2
-        heading_rejected = (
-            use_heading
-            & knows_heading
-            & is_outlier(heading_model.squared_distance(updated, frame_idx), 1)
+        heading_rejected = use_heading & is_outlier(
+            heading_model.squared_distance(updated, frame_idx), 1
         )
         updated, heading_log_lik = keep_unless(
             heading_rejected,
@@ -665,126 +644,6 @@ def update_step(
         )
 
     return lax.cond(has_led, do_update, no_update, state)
-
-
-def update_heading(
-    state: UKFState,
-    heading_model: HeadingPseudoModel,
-    frame_idx: int,
-    observation_is_valid: bool | jnp.ndarray,
-    config: UKFConfig,
-    *,
-    layout: StateLayout,
-) -> tuple[UKFState, jnp.ndarray]:
-    """Apply 1D heading pseudo-measurement update using heading model.
-
-    Parameters
-    ----------
-    state : UKFState
-        Current state (after position update).
-    heading_model : HeadingPseudoModel
-        Heading measurement model with preallocated frame data.
-    frame_idx : int
-        Current frame index.
-    observation_is_valid : bool | jnp.ndarray
-        Camera validity flag (False skips update entirely).
-    config : UKFConfig
-        UKF configuration (for UKF parameters alpha, beta, kappa).
-    layout : StateLayout
-        State index mapping.
-
-    Returns
-    -------
-    state : UKFState
-        Updated state.
-    log_likelihood : jnp.ndarray
-        Heading measurement log-likelihood (scalar), zero if not updated.
-    """
-    observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
-
-    def no_update(
-        state_in: UKFState,
-    ) -> tuple[UKFState, jnp.ndarray]:
-        zero = jnp.array(0.0, dtype=state_in.mean.dtype)
-        return state_in, zero
-
-    def do_update(
-        state_in: UKFState,
-    ) -> tuple[UKFState, jnp.ndarray]:
-        use_heading = heading_model.use_measurement(frame_idx)
-
-        def apply_update(
-            state_valid: UKFState,
-        ) -> tuple[UKFState, jnp.ndarray]:
-            m, P = state_valid.mean, state_valid.cov
-
-            # Get measurement covariance from model
-            R_mat = heading_model.meas_cov(frame_idx)  # (1, 1)
-            R_heading = R_mat[0, 0]
-
-            # 1D unscented heading update
-            n = len(m)
-            lamb = config.alpha**2 * (n + config.kappa) - n
-            w_mean, w_cov = compute_weights(n, config.alpha, config.beta, lamb)
-
-            # Generate sigma points
-            sigmas = compute_sigma_points(m, P, n, lamb)
-
-            # Transform sigma points through heading model
-            h_idx = get_heading_index(layout)
-            sigmas_heading = sigmas[:, h_idx]  # (2n+1,)
-
-            # Predicted heading using circular mean (not arithmetic mean!)
-            # For angles, we must use: atan2(Σ w_i sin(θ_i), Σ w_i cos(θ_i))
-            # Arithmetic mean fails when sigma points straddle 0°/360°
-            sin_weighted = w_mean @ jnp.sin(sigmas_heading)
-            cos_weighted = w_mean @ jnp.cos(sigmas_heading)
-            h_pred = jnp.arctan2(sin_weighted, cos_weighted)
-
-            # Get innovation from model (already angle-wrapped)
-            innovation_vec = heading_model.innovation(frame_idx, jnp.array([h_pred]))
-            innov = innovation_vec[0]
-
-            # Innovation covariance (1D)
-            # Wrap heading deviations to (-π, π] for correct angular variance.
-            # h_pred is the circular mean (atan2, always wrapped), but sigmas_heading
-            # may be on the opposite side of the ±π boundary. Without this wrap, near
-            # the wrap boundary the unwrapped deviations are ~2π instead of ~0 and
-            # S is inflated by ~(2π)², collapsing the Kalman gain toward zero.
-            # This mirrors the wrap_angle call in predict_step's covariance reconstruction.
-            heading_deviations = wrap_angle(sigmas_heading - h_pred)
-            S = jnp.dot(w_cov, heading_deviations**2) + R_heading
-
-            # Cross-covariance between state and heading measurement
-            state_deviations = sigmas - m  # (2n+1, n)
-            weighted_products = state_deviations * heading_deviations[:, None]
-            P_cross = w_cov @ weighted_products  # (n,)
-
-            # Kalman gain (n,)
-            K = P_cross / S
-
-            # Update mean
-            m_upd = m + K * innov
-
-            # Wrap heading after update
-            m_upd = m_upd.at[h_idx].set(wrap_angle(m_upd[h_idx]))
-
-            # Update covariance using explicit Joseph form for the scalar heading
-            # measurement. The measurement Jacobian is H = e_h^T.
-            n_state = P.shape[0]
-            I_minus_KH = jnp.eye(n_state, dtype=P.dtype).at[:, h_idx].add(-K)
-            P_upd = I_minus_KH @ P @ I_minus_KH.T + jnp.outer(K, K) * R_heading
-            P_upd = symmetrize(P_upd)
-
-            # Log-likelihood
-            nis = innov**2 / S
-            log_lik = -0.5 * (jnp.log(2 * jnp.pi) + jnp.log(S) + nis)
-
-            return UKFState(m_upd, P_upd), log_lik
-
-        return lax.cond(use_heading, apply_update, no_update, state_in)
-
-    return lax.cond(observation_flag, do_update, no_update, state)
 
 
 # =============================================================================

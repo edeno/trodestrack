@@ -213,7 +213,6 @@ def test_ukf_invalid_heading_geometry_is_exact_noop_with_large_covariance():
         heading_model,
         frame_idx=0,
         observation_is_valid=True,
-        config=config,
         layout=LAYOUT_2D_FULL,
     )
 

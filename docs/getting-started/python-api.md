@@ -145,7 +145,8 @@ cfg = EKFConfig(
 from trodestrack.models.ukf import UKFConfig
 
 # UKF uses same base parameters plus sigma-point settings.
-# Defaults: alpha=sqrt(3)≈1.732, beta=2.0, kappa=1.0 (UKFConfig.aggressive()).
+# Defaults: alpha=0.5, beta=2.0, kappa=0.0. UKFConfig.aggressive() spreads the
+# points further; use it only when the heading is always well known.
 # Note: alpha must be large enough that (n + λ) = α² (n + κ) ≥ 1e-2
 # (UKFConfig._MIN_N_PLUS_LAMBDA). UKFConfig validates this in __post_init__
 # and rejects degenerate spreads — e.g. alpha=1e-3 with kappa=0.0, n=10
@@ -154,10 +155,10 @@ cfg = UKFConfig(
     state_mode="2d_full",
     # ... same parameters as EKFConfig ...
 
-    # UKF-specific (use the validated aggressive preset)
-    alpha=1.732,   # sqrt(3): wide sigma-point spread
+    # UKF-specific (these are the defaults)
+    alpha=0.5,     # Sigma-point spread
     beta=2.0,      # Prior knowledge (2.0 for Gaussian)
-    kappa=1.0,     # Secondary scaling parameter
+    kappa=0.0,     # Secondary scaling parameter
 )
 ```
 

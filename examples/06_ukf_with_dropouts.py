@@ -233,9 +233,6 @@ def main() -> None:
         damping_coeff=0.5,
         led_distance=0.04,
         use_heading_measurement=True,
-        alpha=1.732,
-        beta=2.0,
-        kappa=1.0,
     )
 
     print_section_header("Running Simulation and Filters")
