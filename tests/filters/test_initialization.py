@@ -70,6 +70,51 @@ def test_first_frame_is_used_once(run_filter, config) -> None:
     np.testing.assert_allclose(variance, expected, rtol=0.05)
 
 
+RUNNING_SPEED = 3.0  # m/s, about as fast as a rat can run
+
+
+@pytest.mark.parametrize(
+    ("run_filter", "config"),
+    [(extended_kalman_filter, EKFConfig), (unscented_kalman_filter, UKFConfig)],
+)
+def test_rat_already_running_at_the_start_is_not_rejected(run_filter, config) -> None:
+    """The first frame shows no speed, so the second may be far from the first."""
+    t_cam = np.arange(30) / 30.0
+    t_imu = np.arange(200) / 200.0
+    center = np.column_stack([RUNNING_SPEED * t_cam, np.zeros_like(t_cam)])
+    result = run_filter(
+        config(led_distance=LED_DISTANCE, use_mahalanobis_gating=True),
+        t_imu,
+        np.zeros((t_imu.size, 3)),
+        t_cam,
+        *_led_pair(center, np.zeros_like(t_cam)),
+        np.ones(t_cam.size, dtype=bool),
+    )
+
+    assert not np.asarray(result.camera_rejected).any()
+
+
+def test_rat_already_running_at_the_start_is_not_lost_in_3d() -> None:
+    """The 3D filter never accepts the camera again once it has lost the animal."""
+    t_cam = np.arange(30) / 30.0
+    t_imu = np.arange(200) / 200.0
+    imu = np.zeros((t_imu.size, 6))
+    imu[:, 5] = 9.81
+    offsets = np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]])
+    center = np.column_stack([RUNNING_SPEED * t_cam, np.zeros((t_cam.size, 2))])
+    result = extended_kalman_filter_3d(
+        EKFConfig(state_mode="3d_cam_6dof_imu", use_mahalanobis_gating=True),
+        t_imu,
+        imu,
+        t_cam,
+        center[:, None, :] + offsets,
+        offsets,
+    )
+
+    error = np.asarray(result.filtered_means)[:, :3] - center
+    assert np.abs(error).max() < 0.05
+
+
 @pytest.mark.parametrize("yaw_deg", [0.0, 90.0, 180.0, -120.0])
 @pytest.mark.parametrize("n_leds", [2, 3])
 @pytest.mark.parametrize("single_led_frames", [0, 1])

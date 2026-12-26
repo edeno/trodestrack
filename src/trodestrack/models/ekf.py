@@ -1572,7 +1572,7 @@ def _initialize_3d_state(
     # otherwise makes the filter hold on to the guess and reject correct LEDs.
     starts_visible = counts[0] >= 1
     pos_var = 0.05**2 if starts_visible else 10.0**2
-    vel_var = 0.2**2 if starts_visible else 1.0**2
+    vel_var = 1.0**2  # covers any reasonable speed, which one frame does not show
 
     cov = jnp.eye(layout.n) * 1.0
     for idx in layout.pos_idx:

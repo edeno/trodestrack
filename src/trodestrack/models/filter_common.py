@@ -2246,11 +2246,10 @@ def initialize_state(
     pos_var_valid = 0.1**2
     pos_var_uninformative = 10.0**2  # ~10 m std covers any reasonable arena
     pos_var = jnp.where(starts_visible, pos_var_valid, pos_var_uninformative)
-    # The velocity starts unknown. Two noisy frames 33 ms apart would only pin it to
-    # about 0.3 m/s; the filter learns it from the frames that follow.
-    vel_var_valid = 0.5**2
-    vel_var_uninformative = 1.0**2  # 1 m/s std covers any reasonable speed
-    vel_var = jnp.where(starts_visible, vel_var_valid, vel_var_uninformative)
+    # The velocity starts unknown, and the filter learns it from the frames that
+    # follow. 1 m/s std covers any reasonable speed; with less, the outlier check
+    # would reject an animal that is already running in the first frame.
+    vel_var = 1.0**2
 
     cov8 = jnp.diag(
         jnp.array(
