@@ -294,9 +294,9 @@ def _load_prepared_arrays(config: SessionConfig) -> PreparedSession:
     assert inputs.imu_measurements is not None
     assert inputs.camera_timestamps is not None
     assert inputs.led1_positions is not None
-    t_imu = np.loadtxt(inputs.imu_timestamps)
+    t_imu = np.loadtxt(inputs.imu_timestamps) + config.imu.time_offset_s
     U_imu = np.loadtxt(inputs.imu_measurements)
-    t_cam = np.loadtxt(inputs.camera_timestamps)
+    t_cam = np.loadtxt(inputs.camera_timestamps) + config.camera.time_offset_s
     led1 = np.loadtxt(inputs.led1_positions)
     led2 = (
         np.loadtxt(inputs.led2_positions)
@@ -759,10 +759,13 @@ def _load_leds(
 
 
 def _index_or_time_column(df: pd.DataFrame, *, source: str) -> np.ndarray:
-    if "time" in df.columns:
-        return df["time"].to_numpy(dtype=float)
-    if df.index.name == "time":
-        return df.index.to_numpy(dtype=float)
+    if "time" in df.columns or df.index.name == "time":
+        time = df["time"] if "time" in df.columns else df.index
+        if not pd.api.types.is_numeric_dtype(time.dtype):
+            raise ValueError(
+                f"{source} 'time' must be numbers in seconds; got {time.dtype}."
+            )
+        return time.to_numpy(dtype=float)
     raise ValueError(
         f"{source} is missing required 'time' column (or 'time'-named index). "
         "The previous fallback of using an unnamed df.index silently "
