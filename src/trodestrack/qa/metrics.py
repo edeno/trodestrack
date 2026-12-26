@@ -637,7 +637,7 @@ def compute_residual_autocorrelation(
 
     Notes:
         Interpretation:
-        - ACF[0] = 1.0 always (correlation with self)
+        - ACF[0] = 1.0 always (correlation with self), and all values lie in [-1, 1]
         - ACF[k] ≈ 0 for k > 0 indicates whiteness
         - Significant ACF[1] indicates lag-1 correlation (most common issue)
         - 95% confidence bounds: ± 1.96 / sqrt(N) for large N
@@ -648,34 +648,27 @@ def compute_residual_autocorrelation(
     if residuals.ndim == 1:
         # Univariate residuals
         N = len(residuals)
-        # Need at least max_lag + 2 samples so the slices residuals[:N-lag]
-        # and residuals[lag:] are both non-empty *and* the variance is well
-        # defined (var uses ddof=1). Without this, lag=N produces an empty
-        # slice (NaN) and lag>N raises an opaque broadcasting error.
+        # At lag >= N no two samples overlap.
         if max_lag >= N:
             raise ValueError(
                 f"max_lag ({max_lag}) must be < N ({N}); residuals have "
                 "too few samples to compute autocorrelation at the "
                 "requested lag. Reduce max_lag or supply a longer series."
             )
-        mean = np.mean(residuals)
-        var = np.var(residuals, ddof=1)
+        centered = residuals - np.mean(residuals)
+        energy = np.sum(centered**2)
 
-        if var == 0:
+        if energy == 0:
             # Constant residuals (degenerate case): ACF[0]=1, rest NaN
             # This preserves identity at lag 0 but indicates "no information"
             return np.concatenate(([1.0], np.full(max_lag, np.nan)))
 
-        acf = np.zeros(max_lag + 1)
-        for lag in range(max_lag + 1):
-            if lag == 0:
-                acf[lag] = 1.0
-            else:
-                # Autocorrelation at lag k: E[(X_t - μ)(X_{t+k} - μ)] / σ²
-                cov = np.mean((residuals[: N - lag] - mean) * (residuals[lag:] - mean))
-                acf[lag] = cov / var
-
-        return acf
+        # Dividing by the energy of the whole series, not by the number of
+        # overlapping samples, keeps every value between -1 and 1.
+        lagged = [
+            np.sum(centered[: N - lag] * centered[lag:]) for lag in range(max_lag + 1)
+        ]
+        return np.array(lagged) / energy
 
     else:
         # Multivariate residuals: compute ACF for each dimension
