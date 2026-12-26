@@ -10,10 +10,12 @@ import pytest
 
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
 from trodestrack.models.state_layout import get_layout
+from trodestrack.runtime.offline import rts_smoother
 
 IMU_RATE_HZ = 100
 STEPS_PER_FRAME = 4
 LED_DISTANCE = 0.04
+LED_NOISE = 0.0015
 
 
 class Foraging(NamedTuple):
@@ -63,7 +65,7 @@ def foraging(request) -> Foraging:
 
     frames = slice(None, None, STEPS_PER_FRAME)
     half = 0.5 * LED_DISTANCE * np.column_stack([cos, sin])[frames]
-    noise = rng.normal(scale=0.0015, size=(2, *half.shape))
+    noise = rng.normal(scale=LED_NOISE, size=(2, *half.shape))
     t_imu = np.arange(n) * dt
     return Foraging(
         t_imu=t_imu,
@@ -140,3 +142,35 @@ def test_heading_noise_follows_the_mode() -> None:
 
     assert camera_only.heading_noise > 10 * fused.heading_noise
     assert replace(camera_only, process_noise_heading=0.02).heading_noise == 0.02
+
+
+def test_biases_are_learned_and_smoothed_errors_are_honest(foraging: Foraging) -> None:
+    """Compared with the truth, which a consistently wrong sign cannot satisfy."""
+    gyro_bias, accel_bias = 0.05, np.array([0.3, -0.2])
+    U_imu = np.column_stack([foraging.turn_rate, foraging.accel_body])
+    U_imu[:, :3] += np.r_[gyro_bias, accel_bias]
+    visible = foraging.t_cam % 2.0 < 1.5
+    config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
+        led_distance=LED_DISTANCE,
+        measurement_noise_pos=LED_NOISE**2,
+        measurement_noise_heading=2.0 * LED_NOISE**2 / LED_DISTANCE**2,
+    )
+
+    filtered = extended_kalman_filter(
+        config, foraging.t_imu, U_imu, foraging.t_cam, *foraging.leds, visible
+    )
+    smoothed = rts_smoother(
+        filtered, config, foraging.t_imu, U_imu, foraging.t_cam, mask_cam=visible
+    )
+
+    layout = get_layout("2d_cam_3d_imu")
+    last = np.asarray(filtered.filtered_means)[-1]
+    assert last[layout.bias_gyro_idx[0]] == pytest.approx(gyro_bias, abs=0.03)
+    accel_estimate = last[np.array(layout.bias_accel_idx[:2])]
+    np.testing.assert_allclose(accel_estimate, accel_bias, atol=0.15)
+
+    error = np.asarray(smoothed.smoothed_means)[:, :2] - foraging.truth[:, :2]
+    variance = np.diagonal(np.asarray(smoothed.smoothed_covariances), axis1=1, axis2=2)
+    normalized = np.mean(error**2 / variance[:, :2], where=visible[:, None])
+    assert 0.3 < normalized < 1.5

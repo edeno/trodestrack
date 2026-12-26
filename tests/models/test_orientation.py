@@ -3,6 +3,7 @@
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from trodestrack.models.orientation import (
     OrientationEstimatorConfig,
@@ -406,3 +407,54 @@ def test_orientation_through_pitch_singularity_does_not_nan() -> None:
     assert np.isfinite(result.roll).all()
     assert np.isfinite(result.pitch).all()
     assert np.isfinite(result.yaw).all()
+
+
+def _tumbling(rate: float, start: Rotation) -> tuple[np.ndarray, np.ndarray, Rotation]:
+    """Times, gyro readings and true body-to-world rotations about changing axes."""
+    t_imu = np.arange(0.0, 10.0, 0.005)
+    phases = np.array([0.0, 1.0, 2.0])
+    gyro = rate * np.sin(np.outer(t_imu, [1.1, 0.7, 0.9]) + phases)
+    truth = [start]
+    for rate_body, dt in zip(gyro[1:], np.diff(t_imu), strict=True):
+        truth.append(truth[-1] * Rotation.from_rotvec(rate_body * dt))
+    return t_imu, gyro, Rotation.concatenate(truth)
+
+
+def _angle_to(result, truth: Rotation) -> np.ndarray:
+    estimate = Rotation.from_quat(result.quaternions, scalar_first=True)
+    return (truth.inv() * estimate).magnitude()
+
+
+def test_gyro_is_integrated_about_all_body_axes() -> None:
+    start = Rotation.from_euler("ZYX", [0.5, -0.3, 0.2])
+    t_imu, gyro, truth = _tumbling(rate=1.0, start=start)
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=gyro,
+        accel_xyz=np.zeros_like(gyro),  # free fall: no gravity correction
+        config=OrientationEstimatorConfig(
+            initial_quaternion=start.as_quat(scalar_first=True)
+        ),
+    )
+
+    assert result.diagnostics.gravity_update_fraction == 0.0
+    # Which end of a step is sampled changes the result by up to 0.015 rad
+    assert np.max(_angle_to(result, truth)) < 0.02
+
+
+def test_gravity_corrects_tilt_and_teaches_the_gyro_bias() -> None:
+    bias = np.array([0.02, -0.03, 0.0])
+    t_imu = np.arange(0.0, 200.0, 0.01)
+    truth = Rotation.from_euler("ZYX", [0.0, -0.3, 0.2])
+    gravity_body = truth.inv().apply([0.0, 0.0, GRAVITY])
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=np.tile(bias, (t_imu.size, 1)),
+        accel_xyz=np.tile(gravity_body, (t_imu.size, 1)),
+    )
+
+    np.testing.assert_allclose(result.gyro_bias_rad_s[-1][:2], bias[:2], atol=0.005)
+    np.testing.assert_allclose(result.roll[-1], 0.2, atol=0.01)
+    np.testing.assert_allclose(result.pitch[-1], -0.3, atol=0.01)
