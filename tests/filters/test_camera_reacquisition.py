@@ -25,43 +25,62 @@ from trodestrack.models.filter_common import (
 from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 from trodestrack.runtime.offline import rts_smoother, sigma_point_smoother
+from trodestrack.sim.utils import wrap_angle
 
 ORIENTATION = "2d_cam_6dof_imu_orientation"
 SPACING = 0.04
+DURATION_S = 20.0
 DASH_START_S, DASH_END_S = 5.0, 7.0
 
-FILTERS = [
-    pytest.param(extended_kalman_filter, rts_smoother, EKFConfig, "2d_full", id="ekf"),
-    pytest.param(
-        extended_kalman_filter,
-        rts_smoother,
-        EKFConfig,
-        ORIENTATION,
-        id="ekf-orientation",
-    ),
-    pytest.param(
-        unscented_kalman_filter, sigma_point_smoother, UKFConfig, "2d_full", id="ukf"
-    ),
-]
+all_filters = pytest.mark.parametrize(
+    ("run_filter", "run_smoother", "config_class", "state_mode"),
+    [
+        pytest.param(
+            extended_kalman_filter, rts_smoother, EKFConfig, "2d_full", id="ekf"
+        ),
+        pytest.param(
+            extended_kalman_filter,
+            rts_smoother,
+            EKFConfig,
+            ORIENTATION,
+            id="ekf-orientation",
+        ),
+        pytest.param(
+            unscented_kalman_filter,
+            sigma_point_smoother,
+            UKFConfig,
+            "2d_full",
+            id="ukf",
+        ),
+    ],
+)
+ekf_and_ukf = pytest.mark.parametrize(
+    ("run_filter", "config_class"),
+    [
+        pytest.param(extended_kalman_filter, EKFConfig, id="ekf"),
+        pytest.param(unscented_kalman_filter, UKFConfig, id="ukf"),
+    ],
+)
 
 
 class Recording(NamedTuple):
     t_imu: np.ndarray
     t_cam: np.ndarray
     center: np.ndarray
-    heading: np.ndarray
 
 
-def _recording(duration_s: float, *, dash_speed: float = 0.0) -> Recording:
-    """A rat facing +x that rests, may dash along x for 2 s, and rests again."""
+def _recording(*, dash_speed: float = 0.0) -> Recording:
+    """A rat facing +x that rests, may dash along x for 2 s, and rests again.
 
-    t_cam = np.arange(0.0, duration_s, 1.0 / 30.0)
+    All recordings are equally long, so that each filter compiles only once.
+    """
+
+    t_cam = np.arange(0.0, DURATION_S, 1.0 / 30.0)
     dash_time = np.clip(t_cam, DASH_START_S, DASH_END_S) - DASH_START_S
     return Recording(
-        t_imu=np.arange(0.0, duration_s, 0.01),
+        t_imu=np.arange(0.0, DURATION_S, 0.01),
         t_cam=t_cam,
         center=np.column_stack([dash_speed * dash_time, np.zeros(t_cam.size)]),
-        heading=np.zeros(t_cam.size),
     )
 
 
@@ -78,14 +97,21 @@ def _track(
     run_smoother: Callable[..., Any],
     config: Any,
     recording: Recording,
-    seen_center: np.ndarray,
-    seen_heading: np.ndarray,
+    *,
+    seen_center: np.ndarray | None = None,
+    seen_heading: np.ndarray | None = None,
     has_led2: np.ndarray | None = None,
 ) -> Tracked:
     """Filter and smooth LEDs drawn at the seen center and heading.
 
+    Unless given, the camera sees the rat where it is, facing +x.
+
     The IMU always reports rest, so it cannot help the filter find the rat.
     """
+    if seen_center is None:
+        seen_center = recording.center
+    if seen_heading is None:
+        seen_heading = np.zeros(recording.t_cam.size)
     rng = np.random.default_rng(0)
     direction = np.column_stack([np.cos(seen_heading), np.sin(seen_heading)])
     half = 0.5 * SPACING * direction
@@ -115,56 +141,54 @@ def _track(
     )
 
 
+def _position_error(tracked: Tracked, recording: Recording) -> np.ndarray:
+    return np.linalg.norm(tracked.position - recording.center, axis=1)
+
+
 def _config(config_class: Any, state_mode: str) -> Any:
     return config_class(
         state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
     )
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_rat_is_found_again_after_an_unpredicted_dash(
     run_filter, run_smoother, config_class, state_mode
 ) -> None:
     """Resting afterwards must not pin the estimate where the rat was lost."""
 
-    recording = _recording(20.0, dash_speed=0.8)
+    recording = _recording(dash_speed=0.8)
 
     tracked = _track(
         run_filter,
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        recording.center,
-        recording.heading,
     )
 
     rejected = np.asarray(tracked.filtered.camera_rejected)
     assert rejected.any(), "the dash must be surprising enough to test recovery"
-    error = np.linalg.norm(tracked.position - recording.center, axis=1)
+    error = _position_error(tracked, recording)
     assert error.max() < 0.25
     assert error[recording.t_cam > DASH_END_S + 1.5].max() < 0.01
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_brief_reflection_is_ignored(
     run_filter, run_smoother, config_class, state_mode
 ) -> None:
-    recording = _recording(12.0)
+    recording = _recording()
     reflected = (recording.t_cam > 8.0) & (recording.t_cam < 8.3)
     center = recording.center + np.where(reflected[:, None], [0.6, 0.0], 0.0)
-    heading = np.where(reflected, 2.0, recording.heading)
+    heading = np.where(reflected, 2.0, 0.0)
 
     tracked = _track(
         run_filter,
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        center,
-        heading,
+        seen_center=center,
+        seen_heading=heading,
     )
 
     np.testing.assert_array_equal(tracked.filtered.camera_rejected, reflected)
@@ -174,15 +198,13 @@ def test_brief_reflection_is_ignored(
     assert np.rad2deg(np.abs(tracked.yaw[after_start])).max() < 3.0
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_estimate_never_runs_beyond_what_the_camera_saw(
     run_filter, run_smoother, config_class, state_mode
 ) -> None:
     """Accepting a long reflection must not leave the estimate flying off."""
 
-    recording = _recording(16.0)
+    recording = _recording()
     reflected = (recording.t_cam > 6.0) & (recording.t_cam < 9.0)
     center = recording.center + np.where(reflected[:, None], [1.0, 0.0], 0.0)
 
@@ -191,8 +213,7 @@ def test_estimate_never_runs_beyond_what_the_camera_saw(
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        center,
-        recording.heading,
+        seen_center=center,
     )
 
     assert tracked.position[:, 0].min() > -0.1
@@ -202,15 +223,13 @@ def test_estimate_never_runs_beyond_what_the_camera_saw(
     assert tracked.smoothed_position[:, 0].max() < 1.1
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_lasting_heading_change_is_followed(
     run_filter, run_smoother, config_class, state_mode
 ) -> None:
     """A heading the gyro missed must not keep position updates out either."""
 
-    recording = _recording(14.0)
+    recording = _recording()
     turned = recording.t_cam > 6.0
     heading = np.where(turned, np.pi - 0.2, 0.0)
 
@@ -219,36 +238,31 @@ def test_lasting_heading_change_is_followed(
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        recording.center,
-        heading,
+        seen_heading=heading,
     )
 
     settled = recording.t_cam > 9.0
-    error = np.angle(np.exp(1j * (tracked.yaw - heading)))
+    error = wrap_angle(tracked.yaw - heading)
     assert np.rad2deg(np.abs(error[settled])).max() < 5.0
     assert not np.asarray(tracked.filtered.camera_rejected)[settled].any()
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_smoother_bridges_the_rejected_frames(
     run_filter, run_smoother, config_class, state_mode
 ) -> None:
     """Later frames show where the rat went while the camera was not believed."""
 
-    recording = _recording(20.0, dash_speed=0.8)
+    recording = _recording(dash_speed=0.8)
 
     tracked = _track(
         run_filter,
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        recording.center,
-        recording.heading,
     )
 
-    error = np.linalg.norm(tracked.position - recording.center, axis=1)
+    error = _position_error(tracked, recording)
     smoothed_error = np.linalg.norm(
         tracked.smoothed_position - recording.center, axis=1
     )
@@ -260,24 +274,22 @@ def test_smoother_bridges_the_rejected_frames(
     assert smallest.min() > 0.0
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_single_rejected_heading_costs_no_more_than_a_missing_frame(
     run_filter, run_smoother, config_class, state_mode
 ) -> None:
     """The gate rejects a few good headings by design; that is no reason to doubt."""
 
-    recording = _recording(8.0)
+    recording = _recording()
     outlier = np.arange(recording.t_cam.size) == 180
     missing = np.where(outlier[:, None], np.nan, recording.center)
     config = _config(config_class, state_mode)
 
     with_outlier, with_gap = (
-        _track(run_filter, run_smoother, config, recording, seen, heading)
-        for seen, heading in (
-            (recording.center, np.where(outlier, 3.0, 0.0)),
-            (missing, recording.heading),
+        _track(run_filter, run_smoother, config, recording, **seen)
+        for seen in (
+            {"seen_heading": np.where(outlier, 3.0, 0.0)},
+            {"seen_center": missing},
         )
     )
 
@@ -291,22 +303,10 @@ def test_single_rejected_heading_costs_no_more_than_a_missing_frame(
     assert np.all(variance < 1.1 * expected)
 
 
-def _seen(recording: Recording, center: np.ndarray) -> Recording:
-    """The same recording with the rat at another ``center`` ``(n_cam, 2)``."""
-
-    return recording._replace(center=center)
-
-
-def _position_error(tracked: Tracked, recording: Recording) -> np.ndarray:
-    return np.linalg.norm(tracked.position - recording.center, axis=1)
-
-
 @pytest.mark.parametrize("process_noise_vel", [0.005, 0.1])
 @pytest.mark.parametrize("n_bad", [1, 6])
 @pytest.mark.parametrize("speed", [0.8, 1.5, 3.0])
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_reflection_does_not_lose_a_moving_rat(
     run_filter,
     run_smoother,
@@ -318,8 +318,8 @@ def test_reflection_does_not_lose_a_moving_rat(
 ) -> None:
     """The rat keeps moving while the filter waits for a frame it believes."""
 
-    recording = _recording(14.0)
-    recording = _seen(recording, np.outer(recording.t_cam, [speed, 0.0]))
+    recording = _recording()
+    recording = recording._replace(center=np.outer(recording.t_cam, [speed, 0.0]))
     frame = np.arange(recording.t_cam.size)
     reflected = (frame >= 240) & (frame < 240 + n_bad)
     seen = recording.center + np.where(reflected[:, None], [0.0, 0.8], 0.0)
@@ -327,9 +327,7 @@ def test_reflection_does_not_lose_a_moving_rat(
         _config(config_class, state_mode), process_noise_vel=process_noise_vel
     )
 
-    tracked = _track(
-        run_filter, run_smoother, config, recording, seen, recording.heading
-    )
+    tracked = _track(run_filter, run_smoother, config, recording, seen_center=seen)
 
     assert np.asarray(tracked.filtered.camera_rejected)[reflected].all()
     error = _position_error(tracked, recording)
@@ -339,9 +337,7 @@ def test_reflection_does_not_lose_a_moving_rat(
 
 
 @pytest.mark.parametrize(("speed", "found_within_s"), [(1.5, 2.0), (3.0, 4.5)])
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_faster_dash_than_expected_is_caught_up_with(
     run_filter,
     run_smoother,
@@ -352,17 +348,15 @@ def test_faster_dash_than_expected_is_caught_up_with(
 ) -> None:
     """No speed may outrun the doubt about the estimate."""
 
-    recording = _recording(12.0)
+    recording = _recording()
     dash_time = np.clip(recording.t_cam - DASH_START_S, 0.0, None)
-    recording = _seen(recording, np.outer(dash_time, [speed, 0.0]))
+    recording = recording._replace(center=np.outer(dash_time, [speed, 0.0]))
 
     tracked = _track(
         run_filter,
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        recording.center,
-        recording.heading,
     )
 
     assert np.asarray(tracked.filtered.camera_rejected).any()
@@ -370,25 +364,19 @@ def test_faster_dash_than_expected_is_caught_up_with(
     assert error[recording.t_cam > DASH_START_S + found_within_s].max() < 0.02
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "config_class"),
-    [
-        pytest.param(extended_kalman_filter, EKFConfig, id="ekf"),
-        pytest.param(unscented_kalman_filter, UKFConfig, id="ukf"),
-    ],
-)
+@ekf_and_ukf
 def test_wrong_accelerometer_bias_does_not_carry_the_estimate_away(
     run_filter, config_class
 ) -> None:
     """The rat runs one way while the bias pushes the estimate the other way."""
 
-    recording = _recording(20.0)
+    recording = _recording()
     layout = get_layout("2d_full")
     mean = np.zeros(layout.n)
     mean[layout.bias_accel_idx[0]] = -0.35
     variance = np.full(layout.n, 1e-6)
     run_time = np.clip(recording.t_cam - 1.0, 0.0, None)
-    recording = _seen(recording, np.outer(run_time, [-0.8, 0.0]))
+    recording = recording._replace(center=np.outer(run_time, [-0.8, 0.0]))
     half = np.array([0.5 * SPACING, 0.0])
     hidden = (recording.t_cam > 1.0) & (recording.t_cam < 1.2)
 
@@ -413,17 +401,15 @@ def test_wrong_accelerometer_bias_does_not_carry_the_estimate_away(
 
 
 @pytest.mark.parametrize("hidden_s", [0.0, 2.0], ids=["jump", "moved_while_hidden"])
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_rat_is_found_again_where_it_rests(
     run_filter, run_smoother, config_class, state_mode, hidden_s: float
 ) -> None:
     """Zero-velocity updates must not hold the estimate where the rat was."""
 
-    recording = _recording(16.0)
+    recording = _recording()
     moved = recording.t_cam > 5.0
-    recording = _seen(recording, np.where(moved[:, None], [0.8, 0.0], 0.0))
+    recording = recording._replace(center=np.where(moved[:, None], [0.8, 0.0], 0.0))
     hidden = moved & (recording.t_cam < 5.0 + hidden_s)
 
     tracked = _track(
@@ -431,8 +417,7 @@ def test_rat_is_found_again_where_it_rests(
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        np.where(hidden[:, None], np.nan, recording.center),
-        recording.heading,
+        seen_center=np.where(hidden[:, None], np.nan, recording.center),
     )
 
     assert np.asarray(tracked.filtered.camera_rejected).any()
@@ -440,17 +425,15 @@ def test_rat_is_found_again_where_it_rests(
     assert error[recording.t_cam > 5.0 + hidden_s + 1.5].max() < 0.01
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_estimate_waits_while_the_camera_is_rejected(
     run_filter, run_smoother, config_class, state_mode
 ) -> None:
     """A rat that stops under a reflection must not be sent on at its old speed."""
 
-    recording = _recording(12.0)
+    recording = _recording()
     run_time = np.clip(recording.t_cam, 5.0, 7.0) - 5.0
-    recording = _seen(recording, np.outer(run_time, [0.5, 0.0]))
+    recording = recording._replace(center=np.outer(run_time, [0.5, 0.0]))
     reflected = (recording.t_cam > 7.0) & (recording.t_cam < 7.4)
     seen = recording.center + np.where(reflected[:, None], [0.0, 1.0], 0.0)
 
@@ -459,8 +442,7 @@ def test_estimate_waits_while_the_camera_is_rejected(
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        seen,
-        recording.heading,
+        seen_center=seen,
     )
 
     assert np.asarray(tracked.filtered.camera_rejected)[reflected].all()
@@ -468,15 +450,13 @@ def test_estimate_waits_while_the_camera_is_rejected(
 
 
 @pytest.mark.parametrize("turn_deg", [90.0, 120.0, 170.0])
-@pytest.mark.parametrize(
-    ("run_filter", "run_smoother", "config_class", "state_mode"), FILTERS
-)
+@all_filters
 def test_heading_is_corrected_although_one_led_flickers(
     run_filter, run_smoother, config_class, state_mode, turn_deg: float
 ) -> None:
     """Frames with one LED say nothing about the heading, for or against."""
 
-    recording = _recording(14.0)
+    recording = _recording()
     heading = np.where(recording.t_cam > 6.0, np.deg2rad(turn_deg), 0.0)
     has_led2 = np.arange(recording.t_cam.size) % 2 == 0
 
@@ -485,29 +465,22 @@ def test_heading_is_corrected_although_one_led_flickers(
         run_smoother,
         _config(config_class, state_mode),
         recording,
-        recording.center,
-        heading,
+        seen_heading=heading,
         has_led2=has_led2,
     )
 
-    error = np.angle(np.exp(1j * (tracked.yaw - heading)))
+    error = wrap_angle(tracked.yaw - heading)
     assert np.rad2deg(np.abs(error[recording.t_cam > 9.5])).max() < 5.0
 
 
-@pytest.mark.parametrize(
-    ("run_filter", "config_class"),
-    [
-        pytest.param(extended_kalman_filter, EKFConfig, id="ekf"),
-        pytest.param(unscented_kalman_filter, UKFConfig, id="ukf"),
-    ],
-)
+@ekf_and_ukf
 @pytest.mark.parametrize("state_mode", ["2d_full", "2d_cam_3d_imu"])
 def test_gravity_of_a_tilted_head_does_not_carry_the_estimate_away(
     run_filter, config_class, state_mode: str
 ) -> None:
     """These modes take the gravity of a tilted head for acceleration."""
 
-    recording = _recording(20.0)
+    recording = _recording()
     layout = get_layout(state_mode)
     tilted = (recording.t_imu > 5.0) & (recording.t_imu < 15.0)
     imu = np.zeros((recording.t_imu.size, 1 + len(layout.bias_accel_idx)))
