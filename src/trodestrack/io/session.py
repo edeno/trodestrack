@@ -31,6 +31,8 @@ from trodestrack.qa.imu_mounting import (
 )
 
 DEG_TO_RAD = np.pi / 180.0
+# Below this correlation of gyro and LED turns, the best lag is mostly noise.
+_MIN_CORRELATION_FOR_LAG = 0.4
 _KNOWN_GYRO_SCALES = (
     "0.070 for older 128-channel, HH256, and Neuropixels headstages, 0.0153 for "
     "newer modular stacking headstages"
@@ -811,6 +813,16 @@ def _validate_calibration_for_fusion(
             "physical mounting, that imu.time_offset_s and "
             "camera.time_offset_s align IMU and camera clocks, or fall "
             "back to filter.state_mode: vision_only."
+        )
+    lag = report.yaw_rate_fit.lag_s
+    lag_is_known = report.yaw_rate_fit.correlation >= _MIN_CORRELATION_FOR_LAG
+    if lag_is_known and abs(lag) > config.imu.calibration_max_lag_s:
+        raise ValueError(
+            f"the gyro turns {abs(lag):.2f} s {'after' if lag > 0 else 'before'} the "
+            f"LEDs (limit {config.imu.calibration_max_lag_s} s), which turns the "
+            "heading the wrong way whenever the animal starts or stops turning. "
+            "Correct the clock with\n"
+            f"  imu.time_offset_s: {config.imu.time_offset_s - lag:.2f}"
         )
     if not _uses_accel_translation(config):
         return

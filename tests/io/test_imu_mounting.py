@@ -331,6 +331,42 @@ def test_correct_session_passes_calibration(tmp_path: Path) -> None:
     assert _calibration_error(config) is None
 
 
+@pytest.mark.parametrize("lag_s", [0.15, -0.15])
+def test_shifted_imu_clock_is_refused_with_the_right_offset(
+    tmp_path: Path, lag_s: float
+) -> None:
+    recording = _recording()
+    shifted = recording._replace(t_imu=recording.t_imu + lag_s)
+    error = _calibration_error(_write_session(tmp_path, shifted, np.eye(3)))
+
+    assert error is not None
+    suggested = float(error.rpartition("imu.time_offset_s: ")[2])
+    assert suggested == pytest.approx(-lag_s, abs=0.011)
+
+    fixed = _write_session(
+        tmp_path, shifted, np.eye(3), imu={"time_offset_s": suggested}
+    )
+    assert _calibration_error(fixed) is None
+
+
+@pytest.mark.parametrize("turning", [0.005, 0.01, 0.02])
+def test_uncertain_clock_lag_is_not_held_against_the_session(
+    tmp_path: Path, turning: float
+) -> None:
+    """With little turning the best lag is mostly noise."""
+    recording = _recording(turning=turning)
+    error = _calibration_error(_write_session(tmp_path, recording, np.eye(3)))
+
+    assert error is None or "time_offset_s:" not in error
+
+
+def test_small_clock_lag_is_accepted(tmp_path: Path) -> None:
+    recording = _recording()
+    shifted = recording._replace(t_imu=recording.t_imu + 0.05)
+
+    assert _calibration_error(_write_session(tmp_path, shifted, np.eye(3))) is None
+
+
 def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
     tmp_path: Path,
 ) -> None:

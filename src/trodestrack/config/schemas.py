@@ -133,6 +133,9 @@ class IMUConfig(BaseModel):
     # Estimates vary by up to 1.2x between sessions; wrong headstage scales
     # differ by 4x or more.
     calibration_max_scale_factor: float = Field(default=1.5, gt=1.0)
+    # Largest accepted delay between gyro and LED turns. Estimates for recorded
+    # sessions vary by up to 0.05 s; at 0.1 s the heading error is several times larger.
+    calibration_max_lag_s: float = Field(default=0.1, gt=0.0)
     calibration_max_tilt_deg: float = Field(default=60.0, gt=0.0, le=180.0)
     calibration_max_forward_offset_deg_for_translation: float = Field(
         default=20.0, gt=0.0, le=180.0
