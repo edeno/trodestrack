@@ -63,3 +63,16 @@ def test_steps_sum_to_frame_intervals(t_start: float):
     )
     measured = np.asarray(steps.sample_index)[np.asarray(steps.is_measurement)]
     np.testing.assert_array_equal(measured, np.arange(t_imu.size))
+
+
+def test_long_silences_are_not_covered_by_a_held_sample():
+    """Short gaps may hold a sample; long ones, and the ends, may not."""
+    t_cam = np.arange(0.0, 3.0, 0.05)
+    t_imu = np.arange(0.5, 2.5, 0.01)
+    t_imu = t_imu[((t_imu < 1.0) | (t_imu > 1.05)) & ((t_imu < 1.5) | (t_imu > 2.0))]
+
+    steps = compute_imu_steps(t_imu, t_cam)
+
+    whole_frame = np.all(np.asarray(steps.has_imu) | (steps.sample_index < 0), axis=1)
+    expected = ((t_cam > 0.52) & (t_cam < 1.49)) | ((t_cam > 2.06) & (t_cam < 2.49))
+    np.testing.assert_array_equal(whole_frame[1:], expected[1:])

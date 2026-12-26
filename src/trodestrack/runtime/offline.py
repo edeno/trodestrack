@@ -28,6 +28,7 @@ from trodestrack.models.filter_common import (
     build_quaternion_transition_jacobian,
     compute_imu_steps,
     dynamics_function,
+    imu_input_or_rest,
     normalize_state_orientation,
     psd_solve,
     state_yaw,
@@ -226,17 +227,27 @@ def _rts_smoother_impl(
         P_k: jnp.ndarray,
         x_k_lin: jnp.ndarray,
     ):
-        frame_steps = (imu_steps.sample_index[t_idx + 1], imu_steps.dt[t_idx + 1])
+        frame_steps = (
+            imu_steps.sample_index[t_idx + 1],
+            imu_steps.dt[t_idx + 1],
+            imu_steps.has_imu[t_idx + 1],
+        )
         in_blackout = has_mask & (~mask_cam_jax[t_idx + 1])
 
         def propagate_one_imu(carry, step):
-            imu_idx, dt = step
+            imu_idx, dt, has_imu = step
             x_in, P_in, F_accum, x_lin_in = carry
             is_valid = imu_idx >= 0
 
             def do_propagate(state_cov_F_lin):
                 x_s, P_s, F_prev, x_lin_s = state_cov_F_lin
-                u = U_imu_jax[imu_idx]
+                u = imu_input_or_rest(
+                    U_imu_jax[imu_idx],
+                    has_imu,
+                    x_s,
+                    layout,
+                    ekf_config.imu_gravity_body,
+                )
 
                 x_pred, F_k = _transition_mean_and_jacobian(
                     x_s,
@@ -259,6 +270,7 @@ def _rts_smoother_impl(
                     dt=dt,
                     n=n,
                     has_vision=jnp.logical_not(in_blackout),
+                    has_imu=has_imu,
                     dtype=dtype,
                     orientation_quaternion=(
                         x_pred[jnp.array(layout.heading_idx, dtype=jnp.int32)]
@@ -613,7 +625,11 @@ def _sigma_point_smoother_impl(
         tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]
             m_pred (n,), P_pred (n, n), S_cross = P(x_k, x_{k+1}) (n, n).
         """
-        frame_steps = (imu_steps.sample_index[t_idx + 1], imu_steps.dt[t_idx + 1])
+        frame_steps = (
+            imu_steps.sample_index[t_idx + 1],
+            imu_steps.dt[t_idx + 1],
+            imu_steps.has_imu[t_idx + 1],
+        )
 
         # Blackout-aware noise scaling (mirrors EKF RTS smoother)
         # Use target-frame rule to match forward filter behavior
@@ -627,13 +643,19 @@ def _sigma_point_smoother_impl(
         has_heading = h_idx < n
 
         def propagate_one_imu(carry, step):
-            imu_idx, dt = step
+            imu_idx, dt, has_imu = step
             x_in, P_in = carry
             is_valid = imu_idx >= 0
 
             def do_propagate(state_cov):
                 x_s, P_s = state_cov
-                u = U_imu_jax[imu_idx]
+                u = imu_input_or_rest(
+                    U_imu_jax[imu_idx],
+                    has_imu,
+                    x_s,
+                    layout,
+                    ukf_config.imu_gravity_body,
+                )
 
                 # Generate sigma points
                 sigmas = compute_sigma_points(x_s, P_s, n, lamb)
@@ -655,6 +677,7 @@ def _sigma_point_smoother_impl(
                     dt=dt,
                     n=n,
                     has_vision=jnp.logical_not(in_blackout),
+                    has_imu=has_imu,
                     dtype=dtype,
                 )
 
@@ -685,11 +708,18 @@ def _sigma_point_smoother_impl(
         # Propagate these sigma points through all IMU steps
         def propagate_sigma_through_all_imu(sigma_start):
             def prop_one(x_in, step):
-                imu_idx, dt = step
+                imu_idx, dt, has_imu = step
                 is_valid = imu_idx >= 0
 
                 def do_prop(x):
-                    u = U_imu_jax[imu_idx]
+                    # Without a sample, every point gets the input of the mean
+                    u = imu_input_or_rest(
+                        U_imu_jax[imu_idx],
+                        has_imu,
+                        x_k,
+                        layout,
+                        ukf_config.imu_gravity_body,
+                    )
                     return f(x, u, dt)
 
                 return lax.cond(is_valid, do_prop, lambda x: x, x_in), None

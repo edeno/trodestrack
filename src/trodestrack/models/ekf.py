@@ -65,6 +65,7 @@ from trodestrack.models.filter_common import (
     dynamics_function,
     estimate_led_spacing,
     gaussian_log_likelihood_masked,
+    imu_input_or_rest,
     imu_stationary_zupt_gate,
     initialize_state,
     joseph_update,
@@ -297,16 +298,26 @@ def _extended_kalman_filter_impl(
         frame_has_led = mask_cam_jax[t_idx] & (both_leds | only_led1 | only_led2)
 
         def propagate_from_prev(state_in):
-            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
+            frame_steps = (
+                imu_steps.sample_index[t_idx],
+                imu_steps.dt[t_idx],
+                imu_steps.has_imu[t_idx],
+            )
 
             def propagate_imu(state, step):
-                imu_idx, dt = step
+                imu_idx, dt, has_imu = step
                 is_valid = imu_idx >= 0
 
                 def do_propagate(s):
                     u = U_imu_jax[imu_idx]
                     return predict_step(
-                        s, u, dt, config_for_filter, frame_has_led, layout=layout
+                        s,
+                        u,
+                        dt,
+                        config_for_filter,
+                        frame_has_led,
+                        has_imu=has_imu,
+                        layout=layout,
                     )
 
                 def no_propagate(s):
@@ -457,6 +468,7 @@ def predict_step(
     config: EKFConfig,
     has_vision: bool = True,
     *,
+    has_imu: bool | jnp.ndarray = True,
     layout: StateLayout,
 ) -> EKFState:
     """EKF prediction step using IMU measurement.
@@ -474,6 +486,8 @@ def predict_step(
     has_vision : bool, default True
         Whether a camera measurement is available at the current frame (for
         blackout-aware Q scaling).
+    has_imu : bool, default True
+        Whether ``u_imu`` describes this step; see ``ImuSteps.has_imu``.
     layout : StateLayout
         State index mapping.
 
@@ -483,6 +497,7 @@ def predict_step(
         Predicted state.
     """
     m, P = state.mean, state.cov
+    u_imu = imu_input_or_rest(u_imu, has_imu, m, layout, config.imu_gravity_body)
 
     # Dynamics function with fixed parameters
     def f(x):
@@ -539,6 +554,7 @@ def predict_step(
         dt=dt_imu,
         n=m.shape[0],
         has_vision=has_vision,
+        has_imu=has_imu,
         dtype=m.dtype,
         orientation_quaternion=(
             m_pred[jnp.array(layout.heading_idx, dtype=jnp.int32)]
@@ -553,11 +569,16 @@ def predict_step(
     predicted_state = EKFState(mean=m_pred, cov=P_pred)
 
     if layout.has_quaternion_orientation:
-        predicted_state = _apply_gravity_orientation_update(
+        with_gravity = _apply_gravity_orientation_update(
             predicted_state,
             u_imu,
             config,
             layout=layout,
+        )
+        predicted_state = jax.tree.map(
+            lambda new, old: jnp.where(has_imu, new, old),
+            with_gravity,
+            predicted_state,
         )
 
     return predicted_state
@@ -1290,12 +1311,17 @@ def _extended_kalman_filter_3d_core(
         has_seen_vision_next = has_seen_vision_prev | has_vision
 
         def propagate_from_prev(state_in: EKFState) -> EKFState:
-            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
+            frame_steps = (
+                imu_steps.sample_index[t_idx],
+                imu_steps.dt[t_idx],
+                imu_steps.has_imu[t_idx],
+            )
 
             def propagate_imu(
-                state_imu: EKFState, step: tuple[jnp.ndarray, jnp.ndarray]
+                state_imu: EKFState,
+                step: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
             ):
-                imu_idx, dt = step
+                imu_idx, dt, has_imu = step
 
                 def do_propagate(state_valid: EKFState) -> EKFState:
                     return predict_step(
@@ -1304,6 +1330,7 @@ def _extended_kalman_filter_3d_core(
                         dt,
                         config_for_filter,
                         has_vision=has_vision,
+                        has_imu=has_imu,
                         layout=layout,
                     )
 

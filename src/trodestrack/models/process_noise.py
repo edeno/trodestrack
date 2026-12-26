@@ -5,7 +5,11 @@ from typing import Any, cast
 import jax.numpy as jnp
 from jax import Array
 
-from trodestrack.models.filter_common import build_G_matrix_generic, symmetrize
+from trodestrack.models.filter_common import (
+    UNMEASURED_TURN_NOISE,
+    build_G_matrix_generic,
+    symmetrize,
+)
 from trodestrack.models.quaternion import (
     body_rotation_to_quaternion,
     quaternion_from_rotation_vector,
@@ -169,6 +173,7 @@ def assemble_Q(
     n: int,
     *,
     has_vision: bool | Array,
+    has_imu: bool | Array = True,
     dtype=jnp.float32,
     G_override: jnp.ndarray | None = None,
     Qu_override: jnp.ndarray | None = None,
@@ -188,6 +193,9 @@ def assemble_Q(
         State dimension.
     has_vision : bool
         Whether vision is available (affects dropout scaling).
+    has_imu : bool, default True
+        Whether an IMU sample describes this step. Without one, turns are not
+        measured and the heading noise covers them.
     dtype : jnp.dtype, default jnp.float32
         Array dtype.
     G_override : jnp.ndarray | None, optional
@@ -236,6 +244,15 @@ def assemble_Q(
 
     # Base random-walk diffusion (time-scaled)
     Q_rate = build_Q_rate(config, n, dtype=dtype) * jnp.asarray(dt, dtype=dtype)
+
+    if layout is not None and layout.bias_gyro_idx:
+        extra = jnp.where(has_imu, 0.0, UNMEASURED_TURN_NOISE * dt).astype(dtype)
+        if layout.has_heading_2d:
+            h_idx = get_heading_index(layout)
+            Q_rate = Q_rate.at[h_idx, h_idx].add(extra)
+        elif layout.has_quaternion_orientation:
+            quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+            Q_rate = Q_rate.at[quat_idx, quat_idx].add(0.25 * extra)
 
     # Apply adaptive Q scaling during dropout (dimension-agnostic)
     if getattr(config, "adaptive_q_during_dropout", False):

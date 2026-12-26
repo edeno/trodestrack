@@ -32,6 +32,10 @@ from trodestrack.models.state_layout import (
     get_layout,
 )
 
+# Longest time between IMU samples (s) over which the nearest one still predicts
+# turns better than assuming none
+MAX_IMU_HOLD_S = 0.2
+
 # Heading random-walk density (rad^2/s) that covers a rat's own turns when no gyro
 # measures them. Likeliest value for headings of 17 recorded foraging sessions.
 UNMEASURED_TURN_NOISE = 0.3
@@ -2864,11 +2868,15 @@ class ImuSteps(NamedTuple):
     is_measurement : jnp.ndarray
         True where the step ends at the sample itself, False where a nearby
         sample is held up to the camera frame.
+    has_imu : jnp.ndarray
+        False where the IMU was silent for longer than ``MAX_IMU_HOLD_S`` (or two
+        sample periods, if longer), so no sample describes the motion.
     """
 
     sample_index: jnp.ndarray
     dt: jnp.ndarray
     is_measurement: jnp.ndarray
+    has_imu: jnp.ndarray
 
 
 def compute_imu_steps(
@@ -2913,6 +2921,11 @@ def compute_imu_steps(
         before,
     )
 
+    # Time between the samples around each step, or since the last or to the first one
+    around = np.concatenate([[t_cam_np[0]], t_imu_np, [t_cam_np[-1]]])
+    silence = np.diff(around)[np.searchsorted(t_imu_np, ends)]
+    max_hold = max(MAX_IMU_HOLD_S, 2.0 * float(np.median(np.diff(t_imu_np))))
+
     steps_per_frame = np.bincount(frame, minlength=n_cam)
     first_step = np.cumsum(steps_per_frame) - steps_per_frame
     slot = np.arange(ends.size) - first_step[frame]
@@ -2921,15 +2934,59 @@ def compute_imu_steps(
     sample_index = np.full(shape, -1, dtype=np.int32)
     dt = np.zeros(shape, dtype=np.float32)
     is_measurement = np.zeros(shape, dtype=bool)
+    has_imu = np.zeros(shape, dtype=bool)
     sample_index[frame, slot] = nearest
     dt[frame, slot] = durations
     is_measurement[frame, slot] = t_imu_np[nearest] == ends
+    has_imu[frame, slot] = silence <= max_hold
 
     return ImuSteps(
         sample_index=jnp.asarray(sample_index),
         dt=jnp.asarray(dt),
         is_measurement=jnp.asarray(is_measurement),
+        has_imu=jnp.asarray(has_imu),
     )
+
+
+def imu_input_or_rest(
+    u_imu: jnp.ndarray,
+    has_imu: bool | jnp.ndarray,
+    state_mean: jnp.ndarray,
+    layout: StateLayout,
+    gravity_body: tuple[float, float, float],
+) -> jnp.ndarray:
+    """Return the IMU sample, or the reading of an animal that keeps its motion.
+
+    Parameters
+    ----------
+    u_imu : jnp.ndarray
+        IMU sample ``(3,)``, ``(4,)`` or ``(6,)``; see ``dynamics_function``.
+    has_imu : bool or jnp.ndarray
+        Whether the sample describes this step.
+    state_mean : jnp.ndarray
+        Current state ``(n,)``, whose biases and tilt the replacement reading has.
+    layout : StateLayout
+        State index mapping.
+    gravity_body : tuple[float, float, float]
+        ``FilterCoreConfig.imu_gravity_body``.
+
+    Returns
+    -------
+    jnp.ndarray
+        Input with the shape of ``u_imu``. Without a sample it causes no turn and no
+        acceleration.
+    """
+    if not layout.has_biases:
+        return u_imu
+    gravity = jnp.asarray(gravity_body, dtype=state_mean.dtype)
+    if layout.has_quaternion_orientation:
+        quat = state_mean[jnp.array(layout.heading_idx, dtype=jnp.int32)]
+        gravity = rotate_vector_world_to_body(quat, gravity)
+    gyro = state_mean[jnp.array(layout.bias_gyro_idx, dtype=jnp.int32)]
+    bias = state_mean[jnp.array(layout.bias_accel_idx, dtype=jnp.int32)]
+    accel = bias + (gravity if bias.size == 3 else 0.0)
+    rest = jnp.concatenate([gyro, accel])[: u_imu.shape[0]]
+    return jnp.where(has_imu, u_imu, rest)
 
 
 # =============================================================================

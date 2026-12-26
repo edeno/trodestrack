@@ -46,6 +46,7 @@ from trodestrack.models.filter_common import (
     doubt_rejected_state,
     dynamics_function,
     estimate_led_spacing,
+    imu_input_or_rest,
     imu_stationary_zupt_gate,
     initialize_state,
     led_center_transform,
@@ -413,6 +414,7 @@ def predict_step(
     config: UKFConfig,
     has_vision: bool = True,
     *,
+    has_imu: bool | jnp.ndarray = True,
     layout: StateLayout,
 ) -> UKFState:
     """UKF prediction step using IMU via unscented transform.
@@ -429,6 +431,8 @@ def predict_step(
         UKF configuration.
     has_vision : bool, default True
         Whether vision is available at the current frame (for Q scaling).
+    has_imu : bool, default True
+        Whether ``u_imu`` describes this step; see ``ImuSteps.has_imu``.
     layout : StateLayout
         State index mapping.
 
@@ -439,6 +443,7 @@ def predict_step(
     """
     m, P = state.mean, state.cov
     n = len(m)
+    u_imu = imu_input_or_rest(u_imu, has_imu, m, layout, config.imu_gravity_body)
 
     # Compute UKF parameters
     lamb = config.alpha**2 * (n + config.kappa) - n
@@ -486,6 +491,7 @@ def predict_step(
         dt=dt_imu,
         n=n,
         has_vision=has_vision,
+        has_imu=has_imu,
         dtype=dtype,
     )
 
@@ -729,19 +735,29 @@ def _unscented_kalman_filter_impl(
         # Propagate using IMU samples in this segment
         def propagate_from_prev(state_in):
             """Propagate from previous camera frame to current."""
-            frame_steps = (imu_steps.sample_index[t_idx], imu_steps.dt[t_idx])
+            frame_steps = (
+                imu_steps.sample_index[t_idx],
+                imu_steps.dt[t_idx],
+                imu_steps.has_imu[t_idx],
+            )
 
             # Predict forward using each IMU sample
             def propagate_imu(state, step):
                 """Propagate state with single IMU measurement."""
-                imu_idx, dt = step
+                imu_idx, dt, has_imu = step
                 # Skip invalid indices
                 is_valid = imu_idx >= 0
 
                 def do_propagate(s):
                     u = U_imu_jax[imu_idx]
                     return predict_step(
-                        s, u, dt, config_for_filter, frame_has_led, layout=layout
+                        s,
+                        u,
+                        dt,
+                        config_for_filter,
+                        frame_has_led,
+                        has_imu=has_imu,
+                        layout=layout,
                     )
 
                 def no_propagate(s):

@@ -12,6 +12,7 @@ from trodestrack.models.ekf import (
     extended_kalman_filter,
     extended_kalman_filter_3d,
 )
+from trodestrack.models.filter_common import state_yaw
 from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 from trodestrack.runtime.offline import rts_smoother, sigma_point_smoother
@@ -247,3 +248,49 @@ def test_held_sample_is_not_evidence_of_rest() -> None:
 
     assert ratio[before_gap] < 0.5
     assert ratio[late_in_gap] > 0.95
+
+
+@pytest.mark.parametrize("smooth", [False, True])
+@pytest.mark.parametrize(
+    ("filter_kind", "state_mode"),
+    [
+        ("ekf", "2d_full"),
+        ("ekf", "2d_cam_3d_imu"),
+        ("ekf", "2d_cam_6dof_imu_orientation"),
+        ("ukf", "2d_full"),
+    ],
+)
+def test_last_sample_before_a_gap_does_not_keep_turning_the_animal(
+    filter_kind: str, state_mode: str, smooth: bool
+) -> None:
+    """The IMU stops during a fast turn; the LEDs then show the animal still."""
+    t_cam = np.arange(0.0, 4.0, 1.0 / 30.0)
+    t_imu = np.arange(0.004, 2.0, 1.0 / 104.0)
+    heading = 3.0 * np.clip(t_cam - 1.0, 0.0, 1.0)
+    half = 0.5 * LED_DISTANCE_M * np.column_stack([np.cos(heading), np.sin(heading)])
+    noise = np.random.default_rng(0).normal(scale=0.001, size=(2, *half.shape))
+    U_imu = np.zeros((t_imu.size, 6))
+    U_imu[:, 2] = np.where(t_imu > 1.0, 3.0, 0.0)
+    U_imu[:, 5] = GRAVITY_MPS2
+    columns = {"2d_full": [2, 3, 4], "2d_cam_3d_imu": [2, 3, 4, 5]}
+    U_imu = U_imu[:, columns.get(state_mode, slice(None))]
+
+    run, make_config, run_smoother = {
+        "ekf": (extended_kalman_filter, EKFConfig, rts_smoother),
+        "ukf": (unscented_kalman_filter, UKFConfig, sigma_point_smoother),
+    }[filter_kind]
+    config = make_config(state_mode=state_mode, led_distance=LED_DISTANCE_M)
+    mask = np.ones(t_cam.size, dtype=bool)
+    result = run(config, t_imu, U_imu, t_cam, noise[0] - half, noise[1] + half, mask)
+    means = result.filtered_means
+    if smooth:
+        means = run_smoother(
+            result, config, t_imu, U_imu, t_cam, mask_cam=mask
+        ).smoothed_means
+
+    layout = get_layout(state_mode)
+    yaw = np.array([float(state_yaw(mean, layout)) for mean in means])
+    error = np.angle(np.exp(1j * (yaw - heading)))
+    assert np.max(np.abs(error[t_cam > 2.0])) < np.deg2rad(12.0)
+    gyro_z_bias = np.asarray(means)[:, layout.bias_gyro_idx[-1]]
+    assert np.max(np.abs(gyro_z_bias)) < 0.05
