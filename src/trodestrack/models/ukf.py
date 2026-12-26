@@ -26,7 +26,7 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -41,7 +41,6 @@ from trodestrack.models.filter_common import (
     ImuSteps,
     RejectionRuns,
     camera_stationary_zupt_gate_2d,
-    chi2_threshold,
     compute_imu_steps,
     doubt_rejected_state,
     dynamics_function,
@@ -59,7 +58,10 @@ from trodestrack.models.filter_common import (
     warn_if_led_distance_is_implausible,
     wrap_angle,
 )
-from trodestrack.models.filter_update import ukf_projected_update
+from trodestrack.models.filter_update import (
+    finish_camera_update,
+    ukf_projected_update,
+)
 from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.sensors.camera_position import CameraPositionModel
 from trodestrack.models.sensors.event_location import (
@@ -553,10 +555,6 @@ def update_step(
     Uses the MeasurementModel protocol and generic ukf_projected_update() primitive
     to handle 4D→2D projection for single-LED observations.
 
-    The gate judges the center first: if it is rejected, the heading is not used
-    either. A heading rejected on its own, as after a label swap, leaves the
-    position update in place.
-
     Pass ``heading_model`` instead of calling ``update_heading`` afterwards, which
     would use the heading twice. Recovery from repeated rejections is done by the
     filter loop, not here.
@@ -565,10 +563,9 @@ def update_step(
     has_led = jnp.asarray(observation_is_valid, dtype=bool) & (
         both_leds | only_led1 | only_led2
     )
-    splits_pair = (
-        heading_model is not None and heading_model.config.use_heading_measurement
-    )
-    use_center = both_leds & splits_pair
+    if heading_model is not None and not heading_model.config.use_heading_measurement:
+        heading_model = None
+    use_center = both_leds & (heading_model is not None)
 
     def no_update(prior: UKFState) -> tuple[UKFState, jnp.ndarray, FrameRejection]:
         return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection.none()
@@ -579,9 +576,7 @@ def update_step(
 
         # Confidence-scaled measurement noise
         R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
-        center_transform, R_center = led_center_transform(R_diag)
-        transform = jnp.where(use_center, center_transform, jnp.eye(4))
-        R_diag = jnp.where(use_center, R_center, R_diag)
+        transform, R_diag = led_center_transform(R_diag, use_center)
 
         # Compute UKF parameters
         lamb = config.alpha**2 * (n + config.kappa) - n
@@ -621,53 +616,17 @@ def update_step(
         )
         dof = jnp.where(both_leds & ~use_center, 4, 2)
 
-        def is_outlier(distance: jnp.ndarray, dof: jnp.ndarray | int) -> jnp.ndarray:
-            threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
-            # Written so that a NaN distance is an outlier.
-            return config.use_mahalanobis_gating & ~(distance < threshold)
-
-        def keep_unless(is_rejected: jnp.ndarray, new: Any, old: Any) -> Any:
-            return jax.tree.map(lambda a, b: jnp.where(is_rejected, b, a), new, old)
-
-        spacing_rejected = jnp.asarray(False)
-        if heading_model is not None:
-            spacing_rejected = (
-                config.use_mahalanobis_gating
-                & use_center
-                & heading_model.leds_too_far_apart(frame_idx)
-            )
-        camera_rejected = is_outlier(nis, dof) & ~spacing_rejected
-        discards_frame = camera_rejected | spacing_rejected
-        updated, log_lik = keep_unless(
-            discards_frame, (updated, log_lik), (prior, jnp.zeros_like(log_lik))
-        )
-        if heading_model is None:
-            return (
-                updated,
-                log_lik,
-                FrameRejection.none()._replace(camera=camera_rejected),
-            )
-
-        use_heading = heading_model.use_measurement(frame_idx) & ~discards_frame
-        with_heading, heading_log_lik = update_heading(
+        return finish_camera_update(
+            prior,
             updated,
-            heading_model,
-            frame_idx,
-            use_heading,
-            layout=heading_model.layout,
-        )
-        heading_rejected = use_heading & is_outlier(
-            heading_model.squared_distance(updated, frame_idx), 1
-        )
-        updated, heading_log_lik = keep_unless(
-            heading_rejected,
-            (with_heading, heading_log_lik),
-            (updated, jnp.zeros_like(heading_log_lik)),
-        )
-        return (
-            updated,
-            log_lik + heading_log_lik,
-            FrameRejection(camera_rejected, heading_rejected, spacing_rejected),
+            nis,
+            log_lik,
+            config,
+            dof=dof,
+            both_leds=both_leds,
+            heading_model=heading_model,
+            frame_idx=frame_idx,
+            update_heading=update_heading,
         )
 
     return lax.cond(has_led, do_update, no_update, state)
@@ -874,13 +833,15 @@ def _unscented_kalman_filter_impl(
 
         # The stored estimate is the filtered one; only the prediction of the next
         # frame starts from the widened state.
-        state_next = doubt_rejected_state(
-            state_filt,
-            layout,
-            rejection=rejection,
-            runs=rejection_runs,
-            dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
-        )
+        state_next = state_filt
+        if config_for_filter.use_mahalanobis_gating:
+            state_next = doubt_rejected_state(
+                state_filt,
+                layout,
+                rejection=rejection,
+                runs=rejection_runs,
+                dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
+            )
 
         # Update carry with accumulated log-likelihood
         carry = (

@@ -21,6 +21,7 @@ from trodestrack.models.quaternion import (
     integrate_body_gyro,
     normalize_quaternion,
     quaternion_from_rotation_vector,
+    quaternion_multiply,
     quaternion_to_yaw,
     rotate_vector_body_to_world,
     rotate_vector_world_to_body,
@@ -1409,50 +1410,19 @@ def chi2_threshold(dof: int | jnp.ndarray, prob: float) -> jnp.ndarray:
     - dof=2: Mahalanobis distance² for single LED or LED center (x, y)
     - dof=4: Mahalanobis distance² for dual LEDs (x1, y1, x2, y2)
     """
-    # Thresholds for dof=1 (heading)
-    threshold_1 = lax.select(
-        jnp.abs(prob - 0.997) < 0.001,
-        8.807,
-        lax.select(
-            jnp.abs(prob - 0.99) < 0.001,
-            6.635,
-            lax.select(jnp.abs(prob - 0.975) < 0.001, 5.024, 3.841),
-        ),
+    # Any other probability falls back to 0.95.
+    column = jnp.select(
+        [jnp.abs(prob - p) < 0.001 for p in (0.997, 0.99, 0.975)], [0, 1, 2], 3
     )
-
-    # Thresholds for dof=2 (single LED or LED center)
-    threshold_2 = lax.select(
-        jnp.abs(prob - 0.997) < 0.001,
-        11.618,  # 99.7% (3σ)
-        lax.select(
-            jnp.abs(prob - 0.99) < 0.001,
-            9.210,  # 99%
-            lax.select(
-                jnp.abs(prob - 0.975) < 0.001,
-                7.378,  # 97.5% (2.5σ)
-                5.991,  # 95% (2σ) (default fallback)
-            ),
-        ),
+    row = jnp.select([dof == 1, dof == 2], [0, 1], 2)
+    thresholds = jnp.array(
+        [  # 0.997, 0.99, 0.975, 0.95
+            [8.807, 6.635, 5.024, 3.841],
+            [11.618, 9.210, 7.378, 5.991],
+            [16.014, 13.277, 11.143, 9.488],
+        ]
     )
-
-    # Thresholds for dof=4 (dual LEDs)
-    threshold_4 = lax.select(
-        jnp.abs(prob - 0.997) < 0.001,
-        16.014,  # 99.7% (3σ)
-        lax.select(
-            jnp.abs(prob - 0.99) < 0.001,
-            13.277,  # 99%
-            lax.select(
-                jnp.abs(prob - 0.975) < 0.001,
-                11.143,  # 97.5% (2.5σ)
-                9.488,  # 95% (2σ) (default fallback)
-            ),
-        ),
-    )
-
-    return lax.select(
-        dof == 1, threshold_1, lax.select(dof == 2, threshold_2, threshold_4)
-    )
+    return thresholds[row, column]
 
 
 def dynamics_function(
@@ -2049,8 +2019,10 @@ def doubt_rejected_state(
         yaw_direction = yaw_direction.at[get_heading_index(layout)].set(1.0)
     else:
         quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
-        w, x, y, z = state.mean[quat_idx]
-        yaw_direction = yaw_direction.at[quat_idx].set(0.5 * jnp.array([-z, -y, x, w]))
+        about_world_z = jnp.array([0.0, 0.0, 0.0, 1.0])
+        yaw_direction = yaw_direction.at[quat_idx].set(
+            0.5 * quaternion_multiply(about_world_z, state.mean[quat_idx])
+        )
     yaw_var = jnp.where(doubts_yaw, REJECTION_YAW_DIFFUSION * dt, 0.0)
     yaw_noise = yaw_var * jnp.outer(yaw_direction, yaw_direction)
 
@@ -2059,8 +2031,8 @@ def doubt_rejected_state(
     return FilterState(mean.astype(state.mean.dtype), cov.astype(state.cov.dtype))
 
 
-def led_center_transform(R_diag: Array) -> tuple[Array, Array]:
-    """Replace LED1's slot in the camera measurement with the LED center.
+def led_center_transform(R_diag: Array, use_center: Array) -> tuple[Array, Array]:
+    """Put the LED center in LED1's slot of the camera measurement, if wanted.
 
     The center is weighted by precision, which makes its noise independent of
     the separation between the LEDs. The heading can then be updated from the
@@ -2070,25 +2042,30 @@ def led_center_transform(R_diag: Array) -> tuple[Array, Array]:
     ----------
     R_diag : Array
         Noise variances ``(4,)`` of ``[x1, y1, x2, y2]`` (m²).
+    use_center : Array
+        Boolean scalar. If False, the measurement stays as it is.
 
     Returns
     -------
     transform : Array
         Matrix ``(4, 4)`` taking ``[x1, y1, x2, y2]`` to
-        ``[x_center, y_center, x2, y2]``.
+        ``[x_center, y_center, x2, y2]``, or the identity.
     R_transformed : Array
-        Variances ``(4,)`` of the transformed measurement. The last two entries
-        belong to LED2 alone, which must not be used together with the center.
+        Variances ``(4,)`` of the transformed measurement. LED2 must not be used
+        together with the center.
     """
     precision1, precision2 = 1.0 / R_diag[:2], 1.0 / R_diag[2:]
     center_var = 1.0 / (precision1 + precision2)
-    transform = jnp.block(
+    center_transform = jnp.block(
         [
             [jnp.diag(precision1 * center_var), jnp.diag(precision2 * center_var)],
             [jnp.zeros((2, 2)), jnp.eye(2)],
         ]
     ).astype(R_diag.dtype)
-    return transform, jnp.concatenate([center_var, R_diag[2:]])
+    return (
+        jnp.where(use_center, center_transform, jnp.eye(4)),
+        jnp.where(use_center, jnp.concatenate([center_var, R_diag[2:]]), R_diag),
+    )
 
 
 def apply_lifted_inverse(
@@ -2854,14 +2831,23 @@ def prepare_heading_measurement(
 # =============================================================================
 
 
+def _visible_led_distances(
+    Z_cam_led1: jnp.ndarray, Z_cam_led2: jnp.ndarray, mask_cam: jnp.ndarray
+) -> np.ndarray:
+    """Return the LED distance (m) in each valid frame that shows both LEDs.
+
+    Uses host-side NumPy to avoid expensive JIT compilation.
+    """
+    distances = np.linalg.norm(np.asarray(Z_cam_led2) - np.asarray(Z_cam_led1), axis=1)
+    return distances[np.asarray(mask_cam, dtype=bool) & np.isfinite(distances)]
+
+
 def estimate_led_spacing(
     Z_cam_led1: jnp.ndarray,
     Z_cam_led2: jnp.ndarray,
     mask_cam: jnp.ndarray,
 ) -> float:
     """Estimate LED spacing from camera observations.
-
-    Uses host-side NumPy to avoid expensive JIT compilation of nanmedian.
 
     Parameters
     ----------
@@ -2877,30 +2863,8 @@ def estimate_led_spacing(
     float
         Median LED spacing (m). Falls back to 0.04 m if no valid dual-LED frames.
     """
-    # Convert to NumPy for host-side computation (avoid JIT nanmedian)
-    import numpy as np
-
-    led1_np = np.asarray(Z_cam_led1)
-    led2_np = np.asarray(Z_cam_led2)
-    mask_np = np.asarray(mask_cam)
-
-    # Find frames where both LEDs are visible
-    led1_valid = np.isfinite(led1_np).all(axis=1)
-    led2_valid = np.isfinite(led2_np).all(axis=1)
-    both_valid = led1_valid & led2_valid & mask_np
-
-    # Compute distances for valid frames
-    distances = np.linalg.norm(led2_np - led1_np, axis=1)
-
-    # Median of valid distances
-    valid_distances = np.where(both_valid, distances, np.nan)
-
-    # Use nanmedian, with fallback if all NaN
-    median_spacing = np.nanmedian(valid_distances)
-
-    # Fallback to 4 cm if no valid observations
-    spacing = 0.04 if not np.isfinite(median_spacing) else float(median_spacing)
-    return spacing
+    distances = _visible_led_distances(Z_cam_led1, Z_cam_led2, mask_cam)
+    return float(np.median(distances)) if distances.size else 0.04
 
 
 def warn_if_led_distance_is_implausible(
@@ -2929,8 +2893,7 @@ def warn_if_led_distance_is_implausible(
     """
     if not config.use_heading_measurement or config.led_distance is None:
         return
-    distances = np.linalg.norm(np.asarray(Z_cam_led2) - np.asarray(Z_cam_led1), axis=1)
-    distances = distances[np.asarray(mask_cam, dtype=bool) & np.isfinite(distances)]
+    distances = _visible_led_distances(Z_cam_led1, Z_cam_led2, mask_cam)
     if distances.size == 0:
         return
     observed = float(np.median(distances))

@@ -42,7 +42,7 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -59,7 +59,6 @@ from trodestrack.models.filter_common import (
     build_quaternion_transition_jacobian,
     camera_stationary_zupt_gate_2d,
     camera_stationary_zupt_gate_3d,
-    chi2_threshold,
     compute_imu_steps,
     doubt_rejected_state,
     dynamics_function,
@@ -83,7 +82,10 @@ from trodestrack.models.filter_common import (
     warn_if_led_distance_is_implausible,
     wrap_angle,
 )
-from trodestrack.models.filter_update import ekf_projected_update
+from trodestrack.models.filter_update import (
+    ekf_projected_update,
+    finish_camera_update,
+)
 from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.quaternion import rotate_vector_world_to_body
 from trodestrack.models.sensors.camera_position import CameraPositionModel
@@ -414,13 +416,15 @@ def _extended_kalman_filter_impl(
 
         # The stored estimate is the filtered one; only the prediction of the next
         # frame starts from the widened state.
-        state_next = doubt_rejected_state(
-            state_filt,
-            layout,
-            rejection=rejection,
-            runs=rejection_runs,
-            dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
-        )
+        state_next = state_filt
+        if config_for_filter.use_mahalanobis_gating:
+            state_next = doubt_rejected_state(
+                state_filt,
+                layout,
+                rejection=rejection,
+                runs=rejection_runs,
+                dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
+            )
 
         carry_next = (
             state_next,
@@ -745,10 +749,6 @@ def update_step(
     to handle 4D→2D projection for single-LED observations. Supports iterated EKF
     (IEKF) via config.num_iter parameter.
 
-    The gate judges the center first: if it is rejected, the heading is not used
-    either. A heading rejected on its own, as after a label swap, leaves the
-    position update in place.
-
     Pass ``heading_model`` instead of calling ``update_heading`` afterwards, which
     would use the heading twice. Recovery from repeated rejections is done by the
     filter loop, not here.
@@ -757,10 +757,9 @@ def update_step(
     has_led = jnp.asarray(observation_is_valid, dtype=bool) & (
         both_leds | only_led1 | only_led2
     )
-    splits_pair = (
-        heading_model is not None and heading_model.config.use_heading_measurement
-    )
-    use_center = both_leds & splits_pair
+    if heading_model is not None and not heading_model.config.use_heading_measurement:
+        heading_model = None
+    use_center = both_leds & (heading_model is not None)
 
     def no_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
         return prior, jnp.zeros((), dtype=prior.mean.dtype), FrameRejection.none()
@@ -768,9 +767,7 @@ def update_step(
     def do_update(prior: EKFState) -> tuple[EKFState, jnp.ndarray, FrameRejection]:
         # Confidence-scaled R diagonal.
         R_diag = jnp.diag(camera_model.meas_cov(frame_idx))
-        center_transform, R_center = led_center_transform(R_diag)
-        transform = jnp.where(use_center, center_transform, jnp.eye(4))
-        R_diag = jnp.where(use_center, R_center, R_diag)
+        transform, R_diag = led_center_transform(R_diag, use_center)
 
         # IEKF: re-linearize at the current iterate while updating the
         # same FIXED prior every step. The previous implementation re-
@@ -825,49 +822,17 @@ def update_step(
         nis, log_lik = nis_all[-1], log_lik_all[-1]
         dof = jnp.where(both_leds & ~use_center, 4, 2)
 
-        def is_outlier(distance: jnp.ndarray, dof: jnp.ndarray | int) -> jnp.ndarray:
-            threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
-            # Written so that a NaN distance is an outlier.
-            return config.use_mahalanobis_gating & ~(distance < threshold)
-
-        def keep_unless(is_rejected: jnp.ndarray, new: Any, old: Any) -> Any:
-            return jax.tree.map(lambda a, b: jnp.where(is_rejected, b, a), new, old)
-
-        spacing_rejected = jnp.asarray(False)
-        if heading_model is not None:
-            spacing_rejected = (
-                config.use_mahalanobis_gating
-                & use_center
-                & heading_model.leds_too_far_apart(frame_idx)
-            )
-        camera_rejected = is_outlier(nis, dof) & ~spacing_rejected
-        discards_frame = camera_rejected | spacing_rejected
-        updated, log_lik = keep_unless(
-            discards_frame, (updated, log_lik), (prior, jnp.zeros_like(log_lik))
-        )
-        if heading_model is None:
-            return (
-                updated,
-                log_lik,
-                FrameRejection.none()._replace(camera=camera_rejected),
-            )
-
-        use_heading = heading_model.use_measurement(frame_idx) & ~discards_frame
-        with_heading, heading_log_lik = update_heading(
-            updated, heading_model, frame_idx, use_heading, layout=layout
-        )
-        heading_rejected = use_heading & is_outlier(
-            heading_model.squared_distance(updated, frame_idx), 1
-        )
-        updated, heading_log_lik = keep_unless(
-            heading_rejected,
-            (with_heading, heading_log_lik),
-            (updated, jnp.zeros_like(heading_log_lik)),
-        )
-        return (
+        return finish_camera_update(
+            prior,
             updated,
-            log_lik + heading_log_lik,
-            FrameRejection(camera_rejected, heading_rejected, spacing_rejected),
+            nis,
+            log_lik,
+            config,
+            dof=dof,
+            both_leds=both_leds,
+            heading_model=heading_model,
+            frame_idx=frame_idx,
+            update_heading=update_heading,
         )
 
     return lax.cond(has_led, do_update, no_update, state)
@@ -910,20 +875,13 @@ def update_heading(
     """
     observation_flag = jnp.asarray(observation_is_valid, dtype=bool)
 
-    def no_update(
-        state_in: EKFState,
-    ) -> tuple[EKFState, jnp.ndarray]:
-        zero = jnp.array(0.0, dtype=state_in.mean.dtype)
-        return state_in, zero
+    def no_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
+        return state_in, jnp.array(0.0, dtype=state_in.mean.dtype)
 
-    def do_update(
-        state_in: EKFState,
-    ) -> tuple[EKFState, jnp.ndarray]:
+    def do_update(state_in: EKFState) -> tuple[EKFState, jnp.ndarray]:
         use_heading = heading_model.use_measurement(frame_idx)
 
-        def apply_update(
-            state_valid: EKFState,
-        ) -> tuple[EKFState, jnp.ndarray]:
+        def apply_update(state_valid: EKFState) -> tuple[EKFState, jnp.ndarray]:
             m, P = state_valid.mean, state_valid.cov
 
             # Get heading prediction from model
@@ -960,8 +918,9 @@ def update_heading(
 
             # Log-likelihood
             S_scalar = S[0, 0]
-            nis = innov**2 / S_scalar
-            log_lik = -0.5 * (jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + nis)
+            log_lik = -0.5 * (
+                jnp.log(2 * jnp.pi) + jnp.log(S_scalar) + innov**2 / S_scalar
+            )
 
             return EKFState(m_upd, P_upd), log_lik
 

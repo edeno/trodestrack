@@ -5,17 +5,27 @@ This module implements reusable update functions for EKF and UKF implementations
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+import jax
 import jax.numpy as jnp
 from jax import lax
 
 from trodestrack.models.filter_common import (
+    FilterCoreConfig,
     FilterState,
+    FrameRejection,
     apply_lifted_inverse,
+    chi2_threshold,
     compute_nis_and_loglik,
     make_led_selector,
     psd_solve,
     symmetrize,
 )
+
+if TYPE_CHECKING:
+    from trodestrack.models.sensors.heading_pseudo import HeadingPseudoModel
 
 
 def ekf_projected_update(
@@ -336,3 +346,98 @@ def ukf_projected_update(
     )
 
     return FilterState(mean=m_posterior, cov=P_posterior), nis, log_likelihood
+
+
+def finish_camera_update(
+    prior: FilterState,
+    updated: FilterState,
+    nis: jnp.ndarray,
+    log_lik: jnp.ndarray,
+    config: FilterCoreConfig,
+    *,
+    dof: jnp.ndarray,
+    both_leds: jnp.ndarray,
+    heading_model: HeadingPseudoModel | None,
+    frame_idx: int,
+    update_heading: Callable[..., tuple[FilterState, jnp.ndarray]],
+) -> tuple[FilterState, jnp.ndarray, FrameRejection]:
+    """Judge a position update, then judge and add the heading of the LED pair.
+
+    The positions are judged first: if they are rejected, the heading is not used
+    either. A heading rejected on its own, as after a label swap, leaves the
+    position update in place.
+
+    Parameters
+    ----------
+    prior : FilterState
+        Predicted state, mean ``(n,)`` and covariance ``(n, n)``.
+    updated : FilterState
+        State after the position update.
+    nis : jnp.ndarray
+        Squared Mahalanobis distance of the positions (scalar).
+    log_lik : jnp.ndarray
+        Log-likelihood of the positions (scalar).
+    config : FilterCoreConfig
+        Filter configuration with the gate settings.
+    dof : jnp.ndarray
+        Degrees of freedom of ``nis`` (integer scalar).
+    both_leds : jnp.ndarray
+        Whether both LEDs are visible (boolean scalar).
+    heading_model : HeadingPseudoModel | None
+        Heading measurement, None if the pair was used as two positions.
+    frame_idx : int
+        Frame index.
+    update_heading : Callable
+        Applies the heading, see ``ekf.update_heading``.
+
+    Returns
+    -------
+    state : FilterState
+        Updated state, or the predicted one if the frame was rejected.
+    log_likelihood : jnp.ndarray
+        Log-likelihood of what was used (scalar).
+    rejection : FrameRejection
+        What the Mahalanobis gate rejected.
+    """
+
+    def is_outlier(distance: jnp.ndarray, dof: jnp.ndarray | int) -> jnp.ndarray:
+        threshold = chi2_threshold(dof, config.mahalanobis_threshold_prob)
+        # Written so that a NaN distance is an outlier.
+        return config.use_mahalanobis_gating & ~(distance < threshold)
+
+    spacing_rejected = jnp.asarray(False)
+    if heading_model is not None:
+        spacing_rejected = (
+            config.use_mahalanobis_gating
+            & both_leds
+            & heading_model.leds_too_far_apart(frame_idx)
+        )
+    camera_rejected = is_outlier(nis, dof) & ~spacing_rejected
+    discards_frame = camera_rejected | spacing_rejected
+    state = jax.tree.map(
+        lambda old, new: jnp.where(discards_frame, old, new), prior, updated
+    )
+    log_lik = jnp.where(discards_frame, 0.0, log_lik)
+    if heading_model is None:
+        return (
+            state,
+            log_lik,
+            FrameRejection.none()._replace(camera=camera_rejected),
+        )
+
+    has_heading = heading_model.use_measurement(frame_idx) & ~discards_frame
+    heading_rejected = has_heading & is_outlier(
+        heading_model.squared_distance(state, frame_idx), 1
+    )
+    state, heading_log_lik = update_heading(
+        state,
+        heading_model,
+        frame_idx,
+        has_heading & ~heading_rejected,
+        layout=heading_model.layout,
+    )
+    return (
+        state,
+        log_lik + heading_log_lik,
+        FrameRejection(camera_rejected, heading_rejected, spacing_rejected),
+    )

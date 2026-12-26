@@ -25,11 +25,16 @@ from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 SPACING = 0.04
 ORIENTATION = "2d_cam_6dof_imu_orientation"
 
-FILTERS = [
-    pytest.param(extended_kalman_filter, EKFConfig, "2d_full", id="ekf"),
-    pytest.param(extended_kalman_filter, EKFConfig, ORIENTATION, id="ekf-orientation"),
-    pytest.param(unscented_kalman_filter, UKFConfig, "2d_full", id="ukf"),
-]
+all_filters = pytest.mark.parametrize(
+    ("run_filter", "config_class", "state_mode"),
+    [
+        pytest.param(extended_kalman_filter, EKFConfig, "2d_full", id="ekf"),
+        pytest.param(
+            extended_kalman_filter, EKFConfig, ORIENTATION, id="ekf-orientation"
+        ),
+        pytest.param(unscented_kalman_filter, UKFConfig, "2d_full", id="ukf"),
+    ],
+)
 
 
 def _leds(
@@ -115,7 +120,7 @@ def _run(
     )
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_pair_informs_heading_and_position_once(
     run_filter, config_class, state_mode
 ) -> None:
@@ -142,7 +147,7 @@ def test_pair_informs_heading_and_position_once(
     assert position_var[0] == pytest.approx(expected_position_var, abs=2.5e-6)
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 @pytest.mark.parametrize(
     ("shift_m", "turn_rad"),
     [(1.0, 0.8), (0.0, np.pi)],
@@ -166,7 +171,7 @@ def test_rejected_pair_leaves_heading_alone(
     assert np.linalg.norm(position[30]) < 1e-3
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_low_confidence_weakens_the_heading(
     run_filter, config_class, state_mode
 ) -> None:
@@ -184,7 +189,7 @@ def test_low_confidence_weakens_the_heading(
     assert yaw_var[0] == pytest.approx(expected, rel=0.03)
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_center_follows_the_more_confident_led(
     run_filter, config_class, state_mode
 ) -> None:
@@ -206,7 +211,7 @@ def test_center_follows_the_more_confident_led(
 
 
 @pytest.mark.filterwarnings("ignore:.*led_distance:UserWarning")
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_implausible_spacing_informs_position_only(
     run_filter, config_class, state_mode
 ) -> None:
@@ -223,7 +228,7 @@ def test_implausible_spacing_informs_position_only(
     assert yaw_var[0] == pytest.approx(0.3**2, rel=0.01)
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_implausible_heading_does_not_discard_the_position(
     run_filter, config_class, state_mode
 ) -> None:
@@ -241,7 +246,7 @@ def test_implausible_heading_does_not_discard_the_position(
     assert abs(yaw[0]) < 1e-4
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_heading_within_led_position_noise_is_not_an_outlier(
     run_filter, config_class, state_mode
 ) -> None:
@@ -274,7 +279,7 @@ def test_gate_thresholds_match_the_chi2_distribution(
     )
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 @pytest.mark.parametrize("shift_m", [(0.06, 0.0), (0.0, 0.08), (0.15, 0.0)])
 def test_reflection_of_one_led_does_not_move_the_rat(
     run_filter, config_class, state_mode, shift_m: tuple[float, float]
@@ -297,7 +302,7 @@ def test_reflection_of_one_led_does_not_move_the_rat(
 
 
 @pytest.mark.filterwarnings("ignore:.*led_distance:UserWarning")
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_foreshortened_pair_still_shows_the_position(
     run_filter, config_class, state_mode
 ) -> None:
@@ -317,7 +322,7 @@ def test_foreshortened_pair_still_shows_the_position(
     assert np.asarray(result.filtered_means)[-1, 0] == pytest.approx(0.01, abs=2e-3)
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_wrong_led_distance_is_reported(run_filter, config_class, state_mode) -> None:
     """Without a plausible spacing no pair shows a heading, which is easy to miss."""
 
@@ -333,7 +338,7 @@ def test_wrong_led_distance_is_reported(run_filter, config_class, state_mode) ->
         )
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 @pytest.mark.parametrize(
     "settings",
     [
@@ -376,7 +381,7 @@ def test_heading_model_refuses_misshapen_confidence(shape: tuple[int, ...]) -> N
         )
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_two_positions_still_correct_the_heading(
     run_filter, config_class, state_mode
 ) -> None:
@@ -397,7 +402,7 @@ def test_two_positions_still_correct_the_heading(
     assert yaw[-1] == pytest.approx(0.3, abs=0.1)
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 @pytest.mark.parametrize("leds_seen", ["both", "led1", "led2"])
 @pytest.mark.parametrize(("distance_sq", "is_rejected"), [(10.0, False), (13.5, True)])
 def test_position_is_judged_with_two_degrees_of_freedom(
@@ -431,7 +436,7 @@ def test_position_is_judged_with_two_degrees_of_freedom(
     assert bool(result.camera_rejected[0]) is is_rejected
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_likelihood_is_that_of_the_center_and_the_heading(
     run_filter, config_class, state_mode
 ) -> None:
@@ -455,7 +460,7 @@ def test_likelihood_is_that_of_the_center_and_the_heading(
     assert result.marginal_loglik == pytest.approx(expected, abs=0.05)
 
 
-@pytest.mark.parametrize(("run_filter", "config_class", "state_mode"), FILTERS)
+@all_filters
 def test_rejected_frame_is_stored_as_predicted(
     run_filter, config_class, state_mode
 ) -> None:

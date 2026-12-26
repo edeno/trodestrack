@@ -273,6 +273,12 @@ class HeadingPseudoModel:
             confidence_to_R_diagonal(self.conf_all[frame_idx], base=1.0, size=4)
         )
 
+    def _separation(self, frame_idx: int) -> tuple[jnp.ndarray, jnp.ndarray | float]:
+        """Return LED2 - LED1 ``(2,)`` (m) and the noise variance per axis (m²)."""
+        separation = self.z_led2_all[frame_idx] - self.z_led1_all[frame_idx]
+        noise_pos = self.config.measurement_noise_pos
+        return separation, 2.0 * noise_pos * self._confidence_noise_scale(frame_idx)
+
     def squared_distance(self, state: FilterState, frame_idx: int) -> jnp.ndarray:
         """Return how implausible the measured heading is, for outlier rejection.
 
@@ -295,13 +301,8 @@ class HeadingPseudoModel:
         far apart. A smaller ``measurement_noise_heading`` gives the heading more
         weight, but does not make ordinary LED noise an outlier.
         """
-        separation = self.z_led2_all[frame_idx] - self.z_led1_all[frame_idx]
-        led_noise = (
-            2.0
-            * self.config.measurement_noise_pos
-            * self._confidence_noise_scale(frame_idx)
-            / jnp.sum(separation**2)
-        )
+        separation, separation_noise = self._separation(frame_idx)
+        led_noise = separation_noise / jnp.sum(separation**2)
         noise = jnp.maximum(self.meas_cov(frame_idx)[0, 0], led_noise)
         H = self.jacobian(state.mean)
         innovation = self.innovation(frame_idx, self.predict(state.mean))[0]
@@ -327,13 +328,8 @@ class HeadingPseudoModel:
         """
         if self.config.led_distance is None:
             return jnp.asarray(False)
-        separation = self.z_led2_all[frame_idx] - self.z_led1_all[frame_idx]
+        separation, noise = self._separation(frame_idx)
         excess = jnp.linalg.norm(separation) - self.config.led_distance
-        noise = (
-            2.0
-            * self.config.measurement_noise_pos
-            * self._confidence_noise_scale(frame_idx)
-        )
         threshold = chi2_threshold(1, self.config.mahalanobis_threshold_prob)
         return (
             excess > self.config.led_distance_tolerance * self.config.led_distance
