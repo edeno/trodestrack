@@ -86,13 +86,13 @@ def build_Q_rate(config: Any, n: int, dtype: Any = jnp.float32) -> jnp.ndarray:
 
     # Heading/orientation noise
     if layout.has_heading_2d:
-        diag = diag.at[layout.heading_idx].set(config.process_noise_heading)
+        diag = diag.at[layout.heading_idx].set(config.heading_noise)
     else:
         # A rotation by an angle changes a unit quaternion by half of it.
         per_angle = 0.25 if layout.has_quaternion_orientation else 1.0
         heading_indices = cast(tuple[int, ...], layout.heading_idx)
         for idx in heading_indices:
-            diag = diag.at[idx].set(per_angle * config.process_noise_heading)
+            diag = diag.at[idx].set(per_angle * config.heading_noise)
 
     # Gyro bias noise
     for idx in layout.bias_gyro_idx:

@@ -114,8 +114,8 @@ cfg = EKFConfig(
 
     # Process noise
     process_noise_pos=1e-4,              # m^2/s
-    process_noise_vel=5e-3,              # m^2/s^3
-    process_noise_heading=5e-4,          # rad^2/s
+    process_noise_vel=0.1,               # m^2/s^3
+    process_noise_heading=None,          # rad^2/s; None: 0.01, or 0.3 in vision_only
     process_noise_gyro_bias=5e-8,        # rad^2/s^3
     process_noise_accel_bias=2e-5,       # m^2/s^5
 
@@ -124,7 +124,7 @@ cfg = EKFConfig(
     measurement_noise_heading=0.05**2,   # rad^2 (~3 deg)
 
     # Dynamics
-    damping_coeff=0.2,                   # 1/s (velocity decay)
+    damping_coeff=0.2,                   # 1/s (decay of accelerometer-driven velocity)
 
     # Robustness features
     use_mahalanobis_gating=True,         # Reject outliers (3σ)

@@ -30,7 +30,7 @@ def reference_Q(
     q_py = jnp.asarray(cfg.process_noise_pos * dt, dtype=dtype)
     q_vx = jnp.asarray(cfg.process_noise_vel * dt, dtype=dtype)
     q_vy = jnp.asarray(cfg.process_noise_vel * dt, dtype=dtype)
-    q_th = jnp.asarray(cfg.process_noise_heading * dt, dtype=dtype)
+    q_th = jnp.asarray(cfg.heading_noise * dt, dtype=dtype)
     q_bg = jnp.asarray(cfg.process_noise_gyro_bias * dt, dtype=dtype)
     q_bax = jnp.asarray(cfg.process_noise_accel_bias * dt, dtype=dtype)
     q_bay = jnp.asarray(cfg.process_noise_accel_bias * dt, dtype=dtype)

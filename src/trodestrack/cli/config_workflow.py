@@ -240,7 +240,7 @@ def write_config_metadata(
         f.write(f"  State mode: {run.ekf_config.state_mode}\n")
         f.write(f"  Process noise (pos): {run.ekf_config.process_noise_pos}\n")
         f.write(f"  Process noise (vel): {run.ekf_config.process_noise_vel}\n")
-        f.write(f"  Process noise (heading): {run.ekf_config.process_noise_heading}\n")
+        f.write(f"  Process noise (heading): {run.ekf_config.heading_noise}\n")
         f.write(
             f"  Process noise (gyro bias): {run.ekf_config.process_noise_gyro_bias}\n"
         )

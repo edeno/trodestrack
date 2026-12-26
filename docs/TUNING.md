@@ -163,10 +163,10 @@ class FilterCoreConfig:
     process_noise_pos: float = 1e-4  # DEFAULT
 
     # Velocity random walk (m²/s³)
-    process_noise_vel: float = 5e-3  # DEFAULT
+    process_noise_vel: float = 0.1  # DEFAULT
 
     # Heading random walk (rad²/s)
-    process_noise_heading: float = 5e-4  # DEFAULT
+    process_noise_heading: float | None = None  # DEFAULT: 0.01, or 0.3 in vision_only
 
     # Gyro bias random walk (rad²/s³)
     process_noise_gyro_bias: float = 5e-8  # DEFAULT
@@ -178,7 +178,9 @@ class FilterCoreConfig:
 **When to adjust:**
 - **Increase Q** if NEES > 4.0 (filter too confident; covariance too small)
 - **Decrease Q** if NEES < 1.0 (filter too uncertain; covariance too large)
-- **Increase `process_noise_vel`** if velocity estimates lag true motion
+- **Increase `process_noise_vel`** if velocity estimates lag true motion, or if the
+  outlier gate rejects many good frames
+- **Increase `process_noise_heading`** in `vision_only` if the heading lags fast turns
 - **Increase `process_noise_gyro_bias`** if heading drifts during rotation
 
 ### Measurement Noise (R Matrix)
@@ -229,7 +231,10 @@ as `imu_gravity_body`.
 
 ### Velocity Damping
 
-Models air drag and friction.
+Keeps accelerometer errors from adding up while the LEDs are hidden. It is not a
+model of friction: the accelerometer already measures the animal braking. Only modes
+that use the accelerometer for translation apply it (`2d_full`, `2d_cam_3d_imu`, and
+the 6-DOF modes with `enable_experimental_accel_translation`).
 
 ```python
     # Damping coefficient λ (1/s)
@@ -237,14 +242,16 @@ Models air drag and friction.
 ```
 
 **Interpretation:**
-- `λ = 0.2` → velocity decays to ~82% in 1 second without acceleration (current default; light drag for low-friction floors)
+- `λ = 0.2` → velocity decays to ~82% in 1 second without acceleration (current default)
 - `λ = 0.5` → velocity decays to 60% in 1 second
-- `λ = 1.0` → velocity decays to 37% in 1 second (high drag)
-- `λ = 0.0` → no drag (unrealistic for animals)
+- `λ = 1.0` → velocity decays to 37% in 1 second
+- `λ = 0.0` → no decay; the accelerometer alone decides
 
 **When to adjust:**
-- **Increase λ** if animal stops quickly (high friction surface)
-- **Decrease λ** if animal glides (smooth surface, low friction)
+- **Increase λ** if the position runs away while the LEDs are hidden
+- **Decrease λ** if the accelerometer is well calibrated and the head stays level: in
+  simulation, 0 then cut the error at the end of 1 s gaps from 79 to 47 mm, but with
+  4° of head tilt it made no real difference
 
 ---
 
@@ -279,15 +286,14 @@ Open `tuning_report.pdf` and check the **NEES histogram** panel:
 
 2. **Increase velocity process noise** by 2×
    ```python
-   cfg = EKFConfig(process_noise_vel=1e-2)  # Was 5e-3
+   cfg = EKFConfig(process_noise_vel=0.2)  # Was 0.1
    ```
 
-3. **Increase IMU noise densities** by 2×
+3. **Increase heading process noise** by 2-5× if the heading is overconfident
+   (`imu_gyro_noise_density` and `imu_accel_noise_density` are so much smaller than
+   the process noise that changing them has almost no effect)
    ```python
-   cfg = EKFConfig(
-       imu_gyro_noise_density=3.5e-4,   # Was 0.00017453
-       imu_accel_noise_density=3.9e-3,  # Was 0.00196133
-   )
+   cfg = EKFConfig(process_noise_heading=0.03)  # Was 0.01 with a gyro
    ```
 
 **Re-run and check NEES.** Repeat until NEES ≈ 2.0.
@@ -413,8 +419,7 @@ cfg = EKFConfig(
 
 ```python
 cfg = EKFConfig(
-    process_noise_vel=2e-2,                # Increase from 5e-3 default
-    damping_coeff=0.1                      # Decrease damping (animal doesn't stop quickly)
+    process_noise_vel=0.5,                 # Increase from 0.1 default
 )
 ```
 
@@ -570,8 +575,8 @@ from trodestrack.models.ekf import EKFConfig
 cfg = EKFConfig(
     # --- Process Noise ---
     process_noise_pos=1e-4,                # Position random walk (m²/s)
-    process_noise_vel=5e-3,                # Velocity random walk (m²/s³)
-    process_noise_heading=5e-4,            # Heading random walk (rad²/s)
+    process_noise_vel=0.1,                 # Velocity random walk (m²/s³)
+    process_noise_heading=None,            # Heading random walk (rad²/s); None: 0.01, or 0.3 in vision_only
     process_noise_gyro_bias=5e-8,          # Gyro bias random walk (rad²/s³)
     process_noise_accel_bias=2e-5,         # Accel bias random walk (m²/s⁵)
 
@@ -585,7 +590,7 @@ cfg = EKFConfig(
     imu_gravity_body=(0.0, 0.0, 9.81),     # World-frame gravity vector (m/s²)
 
     # --- Dynamics ---
-    damping_coeff=0.2,                     # Velocity damping λ (1/s)
+    damping_coeff=0.2,                     # Decay of accelerometer-driven velocity (1/s)
     led_distance=0.04,                     # LED spacing (m); set to None to auto-detect
 
     # --- Mahalanobis Gating ---
@@ -630,7 +635,7 @@ cfg = EKFConfig(
 |-------|-----------|----------------|
 | NEES > 4.0 | `process_noise_pos` | Increase 2-5× |
 | NEES < 1.0 | `process_noise_pos` | Decrease 2× |
-| Velocity lag | `process_noise_vel` | Increase 2× |
+| Velocity lag, or good frames rejected | `process_noise_vel` | Increase 2-5× |
 | Heading drift | `use_heading_measurement` | Set to `True` |
 | Stationary drift | `enable_zupt` | Set to `True` |
 | Jittery tracking | `measurement_noise_pos` | Increase 2× |

@@ -32,6 +32,14 @@ from trodestrack.models.state_layout import (
     get_layout,
 )
 
+# Heading random-walk density (rad^2/s) that covers a rat's own turns when no gyro
+# measures them. Likeliest value for headings of 17 recorded foraging sessions.
+UNMEASURED_TURN_NOISE = 0.3
+
+# The same where a gyro measures the turns. Matches how far the headings of those
+# sessions drift while the LEDs are hidden, about 7 degrees (median) in 3 s.
+MEASURED_TURN_NOISE = 0.01
+
 
 @dataclass(frozen=True)
 class FilterCoreConfig:
@@ -46,9 +54,12 @@ class FilterCoreConfig:
         per-step assembled Q multiplies it by ``dt``, so the per-step
         position variance contribution has units m^2.
     process_noise_vel : float
-        Velocity random-walk spectral density ((m/s)^2/s).
-    process_noise_heading : float
-        Heading random-walk spectral density (rad^2/s).
+        Velocity random-walk spectral density ((m/s)^2/s). The default suits rats
+        foraging in recorded sessions.
+    process_noise_heading : float | None
+        Heading random-walk spectral density (rad^2/s). None uses 0.01 where the
+        gyro measures turns, and 0.3 in ``vision_only``, where the heading noise
+        has to cover the turns themselves.
     process_noise_gyro_bias : float
         Gyro bias random-walk spectral density ((rad/s)^2/s).
     process_noise_accel_bias : float
@@ -69,7 +80,10 @@ class FilterCoreConfig:
         mounting with gravity on +z.
 
     damping_coeff : float
-        Linear velocity damping coefficient (1/s) in dynamics model.
+        Decay rate of the velocity (1/s) where the accelerometer drives it. The
+        accelerometer already measures braking, so this models no friction; it keeps
+        small accelerometer errors from adding up while LEDs are hidden. Modes that
+        do not use the accelerometer for translation ignore it.
     led_distance : float | None
         Nominal LED spacing (m). If None, spacing is estimated from data.
 
@@ -137,8 +151,8 @@ class FilterCoreConfig:
     """
 
     process_noise_pos: float = 1e-4
-    process_noise_vel: float = 5e-3
-    process_noise_heading: float = 5e-4
+    process_noise_vel: float = 0.1
+    process_noise_heading: float | None = None
     process_noise_gyro_bias: float = 5e-8
     process_noise_accel_bias: float = 2e-5
 
@@ -371,7 +385,7 @@ class FilterCoreConfig:
         non_negative_fields = (
             "process_noise_pos",
             "process_noise_vel",
-            "process_noise_heading",
+            "heading_noise",
             "process_noise_gyro_bias",
             "process_noise_accel_bias",
             "imu_gyro_noise_density",
@@ -450,6 +464,14 @@ class FilterCoreConfig:
                     f"{fname} must be a finite non-negative unitless "
                     f"multiplier; got {value!r}."
                 )
+
+    @property
+    def heading_noise(self) -> float:
+        """Heading random-walk density in use (rad^2/s)."""
+        if self.process_noise_heading is not None:
+            return self.process_noise_heading
+        measures_turns = bool(get_layout(self.state_mode).bias_gyro_idx)
+        return MEASURED_TURN_NOISE if measures_turns else UNMEASURED_TURN_NOISE
 
     def tree_flatten(self) -> tuple[tuple, dict]:
         """Flatten config for JAX PyTree registration.

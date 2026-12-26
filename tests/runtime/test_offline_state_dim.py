@@ -174,7 +174,7 @@ def test_build_Q_rate_standard_8d():
     assert jnp.allclose(Q[1, 1], config.process_noise_pos)  # y
     assert jnp.allclose(Q[2, 2], config.process_noise_vel)  # vx
     assert jnp.allclose(Q[3, 3], config.process_noise_vel)  # vy
-    assert jnp.allclose(Q[4, 4], config.process_noise_heading)  # θ
+    assert jnp.allclose(Q[4, 4], config.heading_noise)  # θ
     assert jnp.allclose(Q[5, 5], config.process_noise_gyro_bias)  # b_gz
     assert jnp.allclose(Q[6, 6], config.process_noise_accel_bias)  # b_ax
     assert jnp.allclose(Q[7, 7], config.process_noise_accel_bias)  # b_ay
@@ -201,7 +201,7 @@ def test_build_Q_rate_non_standard_dimensions():
             config.process_noise_vel,  # vx
             config.process_noise_vel,  # vy
             config.process_noise_vel,  # vz
-            config.process_noise_heading,  # θ
+            config.heading_noise,  # θ
             config.process_noise_gyro_bias,  # b_gz
             config.process_noise_accel_bias,  # b_ax
             config.process_noise_accel_bias,  # b_ay

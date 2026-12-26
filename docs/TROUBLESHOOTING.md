@@ -218,7 +218,7 @@ cfg = EKFConfig(
 ```python
 cfg = EKFConfig(
     process_noise_pos=5e-5,   # Decrease from 1e-4 (current default)
-    process_noise_vel=2.5e-3  # Decrease from 5e-3 (current default)
+    process_noise_vel=5e-2   # Decrease from 0.1 (current default)
 )
 ```
 
@@ -329,14 +329,15 @@ smoothed = rts_smoother(
 **Option 1: Increase velocity process noise**
 ```python
 cfg = EKFConfig(
-    process_noise_vel=2e-2  # Increase from 5e-3 (current default)
+    process_noise_vel=0.3  # Increase from 0.1 (current default)
 )
 ```
 
 **Option 2: Decrease damping coefficient**
 ```python
 cfg = EKFConfig(
-    damping_coeff=0.1  # Decrease from 0.2 (current default; less friction)
+    damping_coeff=0.1  # Decrease from 0.2 (current default). Only affects modes that
+                       # use the accelerometer for translation
 )
 ```
 
@@ -548,14 +549,15 @@ cfg = EKFConfig(
 **Option 2: Increase velocity damping**
 ```python
 cfg = EKFConfig(
-    damping_coeff=0.5  # Increase from 0.2 (current default; faster velocity decay)
+    damping_coeff=0.5  # Increase from 0.2 (current default). Only affects modes that
+                       # use the accelerometer for translation
 )
 ```
 
 **Option 3: Decrease velocity process noise**
 ```python
 cfg = EKFConfig(
-    process_noise_vel=2.5e-3  # Decrease from 5e-3 (current default; trust low-velocity model)
+    process_noise_vel=5e-2  # Decrease from 0.1 (current default; trust low-velocity model)
 )
 ```
 
@@ -586,7 +588,7 @@ cfg = EKFConfig(
 ```python
 cfg = EKFConfig(
     process_noise_pos=5e-5,   # Decrease from 1e-4 (current default)
-    process_noise_vel=2.5e-3  # Decrease from 5e-3 (current default)
+    process_noise_vel=5e-2   # Decrease from 0.1 (current default)
 )
 ```
 

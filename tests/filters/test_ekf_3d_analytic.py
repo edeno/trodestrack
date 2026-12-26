@@ -46,11 +46,15 @@ def _default_3d_config(**overrides) -> EKFConfig:
     Tight measurement noise + small process noise + gravity-orientation
     update enabled; mahalanobis gating off so an early-frame innovation
     can't reject the first true measurements while the prior is wide.
+    The simulated animals hardly move and their gyro is nearly ideal, so the
+    velocity and heading noise are well below the defaults for recorded rats.
     """
 
     base = dict(
         state_mode="3d_cam_6dof_imu",
         measurement_noise_pos=5e-3**2,
+        process_noise_vel=5e-3,
+        process_noise_heading=5e-4,
         process_noise_gyro_bias=1e-7,
         enable_experimental_accel_translation=True,
         enable_zupt=False,
