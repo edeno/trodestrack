@@ -107,6 +107,7 @@ def test_filter_determinism():
 
     # Configure filter
     ekf_config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         process_noise_pos=0.02,
         process_noise_vel=2.0,
         measurement_noise_pos=0.005**2,
@@ -151,6 +152,7 @@ def test_smoother_determinism():
 
     # Configure filter
     ekf_config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         process_noise_pos=0.02,
         process_noise_vel=2.0,
         measurement_noise_pos=0.005**2,
@@ -226,6 +228,8 @@ def test_full_cli_pipeline_is_deterministic(tmp_path):
         argv = [
             "trodestrack",
             "filter",
+            "--state-mode",
+            "2d_cam_3d_imu",
             "--imu-timestamps",
             str(input_dir / "t_imu.txt"),
             "--imu-measurements",
@@ -336,6 +340,7 @@ def test_end_to_end_reproducibility():
 
         # Filter
         ekf_config = EKFConfig(
+            state_mode="2d_cam_3d_imu",
             process_noise_pos=0.02,
             process_noise_vel=2.0,
             measurement_noise_pos=0.005**2,

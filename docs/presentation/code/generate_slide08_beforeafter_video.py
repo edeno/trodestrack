@@ -187,7 +187,7 @@ def generate_slide08():
     mask_cam[dropout_mask] = False
 
     # Run EKF with sensor fusion
-    ekf_config = EKFConfig()
+    ekf_config = EKFConfig(state_mode="2d_cam_3d_imu")
 
     result = extended_kalman_filter(
         ekf_config,

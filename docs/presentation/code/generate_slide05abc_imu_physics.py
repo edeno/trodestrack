@@ -322,7 +322,7 @@ def generate_slide05c():
     sim = simulate_rat_imu(config)
 
     # Run EKF with bias estimation
-    ekf_config = EKFConfig()
+    ekf_config = EKFConfig(state_mode="2d_cam_3d_imu")
     result = extended_kalman_filter(
         ekf_config,
         sim["t_imu"],

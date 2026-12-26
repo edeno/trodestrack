@@ -28,14 +28,12 @@ sim = {
     'mask_cam': np.array(...),       # (N,) boolean mask for valid frames
 
     # IMU measurements. Channel count depends on the configured state mode:
-    #   (M, 3) [omega_z, f_x, f_y]                    — non-quaternion layouts;
-    #                                                    works with the default
-    #                                                    "2d_cam_3d_imu" as a
-    #                                                    degenerate path (vz idle).
+    #   (M, 3) [omega_z, f_x, f_y]                    — non-quaternion layouts
+    #                                                    (e.g. "2d_full").
     #   (M, 4) [omega_z, f_x, f_y, f_z]               — "2d_cam_3d_imu" with 3D velocity.
-    #   (M, 6) [omega_x, omega_y, omega_z, f_x, f_y, f_z] — quaternion-orientation
-    #                                                       layouts (e.g.
-    #                                                       "3d_cam_6dof_imu").
+    #   (M, 6) [omega_x, omega_y, omega_z, f_x, f_y, f_z] — the EKF default
+    #                                                       "2d_cam_6dof_imu_orientation"
+    #                                                       and "3d_cam_6dof_imu".
     'U_imu': np.array(...),
 
     # Optional: ground truth for validation (at IMU rate)
@@ -109,8 +107,8 @@ sim = simulate_rat_imu(config, seed=42)
 from trodestrack.models.ekf import EKFConfig
 
 cfg = EKFConfig(
-    # State mode (determines state dimension; default is 2d_cam_3d_imu)
-    state_mode="2d_cam_3d_imu",          # 10D: [x,y,vx,vy,vz,θ,b_gz,b_ax,b_ay,b_az]
+    # State mode (determines state dimension; this is the default)
+    state_mode="2d_cam_6dof_imu_orientation",  # 14D, needs a 6-channel IMU
 
     # Process noise
     process_noise_pos=1e-4,              # m^2/s
@@ -223,7 +221,7 @@ For config-driven `state_mode: vision_only`, Mahalanobis gating defaults off unl
 ```python
 from trodestrack.models.ekf import extended_kalman_filter, EKFConfig
 
-cfg = EKFConfig()
+cfg = EKFConfig(state_mode="2d_full")  # for 3-channel data such as the simulators'
 filter_args = (
     cfg,
     sim["t_imu"],
@@ -236,7 +234,7 @@ filter_args = (
 result = extended_kalman_filter(*filter_args)
 
 # Result is an EKFResult NamedTuple. The state dimension follows the
-# layout for cfg.state_mode (default "2d_cam_3d_imu" -> 10D state).
+# layout for cfg.state_mode ("2d_full" -> 8D state).
 print(f"Filtered means shape: {result.filtered_means.shape}")       # (N, layout.n)
 print(f"Filtered covariances shape: {result.filtered_covariances.shape}")  # (N, layout.n, layout.n)
 ```
@@ -246,9 +244,9 @@ print(f"Filtered covariances shape: {result.filtered_covariances.shape}")  # (N,
 ```python
 from trodestrack.models.ukf import unscented_kalman_filter, UKFConfig
 
-cfg = UKFConfig()
-result = unscented_kalman_filter(
-    cfg,
+ukf_cfg = UKFConfig()
+ukf_result = unscented_kalman_filter(
+    ukf_cfg,
     sim["t_imu"],
     sim["U_imu"],
     sim["t_cam_exp"],
@@ -367,10 +365,10 @@ pos_std = np.sqrt(np.diagonal(pos_cov, axis1=1, axis2=2))  # (N, 2)
 
 | Mode | Dim | State Vector | Use Case |
 |------|-----|--------------|----------|
-| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | **Default**: 2D camera + 3D accel. Only for a level accelerometer; for a sensor on the head use `"2d_cam_6dof_imu_orientation"` |
+| `"2d_cam_3d_imu"` | 10D | [x, y, vx, vy, vz, theta, b_gz, b_ax, b_ay, b_az] | 2D camera + 3D accel. Only for a level accelerometer; for a sensor on the head use `"2d_cam_6dof_imu_orientation"`. Default for the UKF, which cannot run that mode |
 | `"2d_full"` | 8D | [x, y, vx, vy, theta, b_gz, b_ax, b_ay] | Standard 2D sensor fusion |
 | `"vision_only"` | 5D | [x, y, vx, vy, theta] | Camera-driven tracking; APIs still require placeholder IMU arrays |
-| `"2d_cam_6dof_imu_orientation"` | 14D | [x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az] | Experimental: 2D camera + 6-DOF IMU with quaternion orientation |
+| `"2d_cam_6dof_imu_orientation"` | 14D | [x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az] | **Default** (EKF): 2D camera + 6-axis IMU on the head, with quaternion orientation |
 | `"3d_euler"` | 15D | [x, y, z, vx, vy, vz, roll, pitch, yaw, b_gx, b_gy, b_gz, b_ax, b_ay, b_az] | 3D-pose state vector (Euler angles). No public filter entry point consumes it today — the 2D `extended_kalman_filter` rejects it and the 3D path requires `3d_cam_6dof_imu`. |
 | `"3d_quat"` | 16D | [x, y, z, vx, vy, vz, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az] | 3D-pose state vector (quaternion). UKF rejects quaternion layouts; route via the experimental `extended_kalman_filter_3d` using `"3d_cam_6dof_imu"` (same vector). |
 | `"3d_cam_6dof_imu"` | 16D | same as `"3d_quat"` | **Required** by the experimental `extended_kalman_filter_3d` entry point (3D LED observations + 6-channel IMU); the only registered mode that flows end-to-end through a 3D camera filter today. |

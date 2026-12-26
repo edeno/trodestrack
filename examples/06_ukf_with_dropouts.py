@@ -204,7 +204,9 @@ def main() -> None:
     )
 
     # EKF config
+    # The simulated IMU has 3 channels; the default EKF mode needs 6.
     ekf_config = EKFConfig(
+        state_mode="2d_full",
         process_noise_pos=0.01**2 / 0.005,
         process_noise_vel=0.1**2 / 0.005,
         process_noise_heading=0.01**2 / 0.005,
@@ -221,6 +223,7 @@ def main() -> None:
 
     # UKF config (matched parameters)
     ukf_config = UKFConfig(
+        state_mode="2d_full",
         process_noise_pos=0.01**2 / 0.005,
         process_noise_vel=0.1**2 / 0.005,
         process_noise_heading=0.01**2 / 0.005,

@@ -18,7 +18,7 @@ class TestZUPTDetection:
 
     def test_zupt_enabled_by_default(self):
         """ZUPT should be enabled by default for better stationary tracking."""
-        config = EKFConfig()
+        config = EKFConfig(state_mode="2d_cam_3d_imu")
         assert config.enable_zupt is True
 
     def test_zupt_velocity_threshold_changes_trigger_rate(self):
@@ -39,6 +39,7 @@ class TestZUPTDetection:
 
         def _final_speed(threshold: float) -> float:
             ekf_cfg = EKFConfig(
+                state_mode="2d_cam_3d_imu",
                 enable_zupt=True,
                 zupt_velocity_threshold=threshold,
                 zupt_measurement_noise=0.01**2,
@@ -74,6 +75,7 @@ class TestZUPTDetection:
 
         def _final_speed(noise_var: float) -> float:
             ekf_cfg = EKFConfig(
+                state_mode="2d_cam_3d_imu",
                 enable_zupt=True,
                 zupt_velocity_threshold=0.10,
                 zupt_measurement_noise=noise_var,
@@ -127,7 +129,7 @@ class TestZUPTStationary:
         With ZUPT: Velocity constrained to ~0, preventing drift
         """
         # Run filter WITHOUT ZUPT
-        config_no_zupt = EKFConfig(enable_zupt=False)
+        config_no_zupt = EKFConfig(state_mode="2d_cam_3d_imu", enable_zupt=False)
         result_no_zupt = extended_kalman_filter(
             ekf_config=config_no_zupt,
             t_imu=stationary_sim["t_imu"],
@@ -140,6 +142,7 @@ class TestZUPTStationary:
 
         # Run filter WITH ZUPT
         config_with_zupt = EKFConfig(
+            state_mode="2d_cam_3d_imu",
             enable_zupt=True,
             zupt_velocity_threshold=0.05,  # 5 cm/s
             zupt_measurement_noise=0.01**2,  # 1 cm/s noise
@@ -180,6 +183,7 @@ class TestZUPTStationary:
         """ZUPT should reduce velocity covariance during stationary period."""
         # Run filter WITH ZUPT
         config_with_zupt = EKFConfig(
+            state_mode="2d_cam_3d_imu",
             enable_zupt=True,
             zupt_velocity_threshold=0.05,
             zupt_measurement_noise=0.01**2,
@@ -230,6 +234,7 @@ class TestZUPTMoving:
         This ensures ZUPT doesn't interfere with normal tracking.
         """
         config_with_zupt = EKFConfig(
+            state_mode="2d_cam_3d_imu",
             enable_zupt=True,
             zupt_velocity_threshold=0.05,  # 5 cm/s
             zupt_measurement_noise=0.01**2,
@@ -280,6 +285,7 @@ class TestZUPTNumericalStability:
         mask_cam[60:90] = False
 
         config_with_zupt = EKFConfig(
+            state_mode="2d_cam_3d_imu",
             enable_zupt=True,
             zupt_velocity_threshold=0.05,
             zupt_measurement_noise=0.01**2,
@@ -312,7 +318,9 @@ class TestZUPTNumericalStability:
             config=config, position=np.array([0.5, 0.5]), heading=0.0, seed=42
         )
 
-        ekf_config = EKFConfig(enable_zupt=True, zupt_velocity_threshold=0.05)
+        ekf_config = EKFConfig(
+            state_mode="2d_cam_3d_imu", enable_zupt=True, zupt_velocity_threshold=0.05
+        )
 
         # ZUPT uses lax.select for gating (JAX-friendly), so it should work without ConcretizationError
         # Note: We can't JIT the full function because EKFConfig is not hashable
@@ -346,6 +354,7 @@ class TestZUPTNumericalStability:
         )
 
         config = EKFConfig(
+            state_mode="2d_cam_3d_imu",
             enable_zupt=True,
             zupt_velocity_threshold=0.05,
             zupt_measurement_noise=0.01**2,

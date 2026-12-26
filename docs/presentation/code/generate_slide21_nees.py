@@ -44,8 +44,8 @@ def generate_slide21():
 
     # Run EKF. Pin to the 8D ``2d_full`` layout so the NEES extraction below
     # (which treats X_truth's [x, y, vx, vy, θ] as columns 0-4 of the filter
-    # state) is correct. Under the current EKFConfig() default (``2d_cam_3d_imu``,
-    # 10D) heading lives at index 5, not 4.
+    # state) is correct. The EKFConfig() default,
+    # ``2d_cam_6dof_imu_orientation``, has a quaternion instead of a heading.
     ekf_config = EKFConfig(state_mode="2d_full")
     result = extended_kalman_filter(
         ekf_config,

@@ -31,7 +31,7 @@ class TestEKFConfigImmutability:
     def test_config_not_mutated_with_explicit_led_distance(self, sim_data):
         """Config should not be mutated when LED distance is explicitly set."""
         # Original config with explicit LED distance
-        config = EKFConfig(led_distance=0.04)
+        config = EKFConfig(state_mode="2d_cam_3d_imu", led_distance=0.04)
         config_dict_before = config.__dict__.copy()
 
         # Run filter
@@ -53,7 +53,7 @@ class TestEKFConfigImmutability:
     def test_config_not_mutated_with_auto_led_distance(self, sim_data):
         """Config should not be mutated even with auto-detection (led_distance=None)."""
         # Original config with None (auto-detect)
-        config = EKFConfig(led_distance=None)
+        config = EKFConfig(state_mode="2d_cam_3d_imu", led_distance=None)
         config_dict_before = config.__dict__.copy()
 
         # Run filter
@@ -75,7 +75,7 @@ class TestEKFConfigImmutability:
     def test_estimated_led_distance_returned_in_result(self, sim_data):
         """When auto-detecting LED distance, it should be returned in the result."""
         # Config with auto-detect
-        config = EKFConfig(led_distance=None)
+        config = EKFConfig(state_mode="2d_cam_3d_imu", led_distance=None)
 
         # Run filter
         result = extended_kalman_filter(
@@ -98,7 +98,7 @@ class TestEKFConfigImmutability:
     def test_estimated_led_distance_none_when_explicit(self, sim_data):
         """When LED distance is explicit, estimated_led_distance should be None."""
         # Config with explicit LED distance
-        config = EKFConfig(led_distance=0.04)
+        config = EKFConfig(state_mode="2d_cam_3d_imu", led_distance=0.04)
 
         # Run filter
         result = extended_kalman_filter(

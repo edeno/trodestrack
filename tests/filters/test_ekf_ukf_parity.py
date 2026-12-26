@@ -60,7 +60,7 @@ def test_ekf_and_ukf_agree_on_low_noise_stationary() -> None:
     )
     sim = _simulate_still_led_pair(cfg, seed=11)
 
-    ekf_cfg = EKFConfig(enable_zupt=False)
+    ekf_cfg = EKFConfig(state_mode="2d_cam_3d_imu", enable_zupt=False)
     ekf_result = extended_kalman_filter(
         ekf_config=ekf_cfg,
         t_imu=sim["t_imu"],
@@ -105,7 +105,7 @@ def test_ekf_and_ukf_marginal_loglik_agree_on_low_noise() -> None:
     )
     sim = _simulate_still_led_pair(cfg, seed=13)
 
-    ekf_cfg = EKFConfig(enable_zupt=False)
+    ekf_cfg = EKFConfig(state_mode="2d_cam_3d_imu", enable_zupt=False)
     ekf_result = extended_kalman_filter(
         ekf_config=ekf_cfg,
         t_imu=sim["t_imu"],

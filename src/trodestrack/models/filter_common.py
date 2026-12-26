@@ -126,7 +126,7 @@ class FilterCoreConfig:
     blackout_imu_noise_scale : float
         Scale applied to IMU noise during blackout when enabled.
     enable_experimental_accel_translation : bool
-        If True, allow experimental quaternion-orientation modes to integrate
+        If True, allow quaternion-orientation modes to integrate
         accelerometer samples into velocity. Default is False.
     use_gravity_orientation_update : bool
         If True, quaternion-orientation EKF modes use a gated accelerometer
@@ -156,7 +156,8 @@ class FilterCoreConfig:
 
     state_mode : str
         State layout key, e.g. "2d_full" (8D), "vision_only" (5D), or
-        "2d_cam_3d_imu" (10D).
+        "2d_cam_6dof_imu_orientation" (14D, needs a 6-channel IMU). ``UKFConfig``
+        defaults to "2d_cam_3d_imu" (10D).
     """
 
     process_noise_pos: float = 1e-4
@@ -209,7 +210,7 @@ class FilterCoreConfig:
     # ``trodestrack.models.state_layout``; ``STATE_MODES`` is the runtime
     # tuple of valid values. mypy enforces the Literal statically; the
     # runtime guard in ``__post_init__`` rejects typos at construction.
-    state_mode: StateMode = "2d_cam_3d_imu"
+    state_mode: StateMode = "2d_cam_6dof_imu_orientation"
 
     # PyTree support: treat `state_mode` as static auxiliary data.
     _TREE_STATIC_FIELDS: ClassVar[tuple[str, ...]] = ("state_mode",)
@@ -875,7 +876,7 @@ def validate_imu_input_shape(
       branch. Valid for non-quaternion layouts.
     - 4 channels ``[ω_z, f_x, f_y, f_z]`` — runs the 3D branch. Valid only
       when ``layout`` has 3D velocity (e.g. ``LAYOUT_2D_CAM_3D_IMU``).
-    - 6 channels ``[ω_x, ω_y, ω_z, f_x, f_y, f_z]`` — runs the experimental
+    - 6 channels ``[ω_x, ω_y, ω_z, f_x, f_y, f_z]`` — runs the
       6-DOF orientation branch. Valid only for quaternion-orientation layouts,
       including ``3d_cam_6dof_imu``.
     """
@@ -925,7 +926,8 @@ def validate_imu_input_shape(
         raise ValueError(
             f"{func_name}: state layout uses 6-DOF quaternion orientation and "
             f"requires 6-channel IMU [ω_x, ω_y, ω_z, f_x, f_y, f_z]; got "
-            f"{got} channels."
+            f"{got} channels. For [ω_z, f_x, f_y] set state_mode='2d_full', and "
+            f"for [ω_z, f_x, f_y, f_z] set state_mode='2d_cam_3d_imu'."
         )
 
     if got in (3, 4):

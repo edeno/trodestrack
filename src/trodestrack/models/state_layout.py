@@ -274,7 +274,7 @@ State: [x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az]
 - Gyro bias: (b_gx, b_gy, b_gz) in rad/s
 - Accel bias: (b_ax, b_ay, b_az) in m/s²
 
-Used for: Experimental 2D camera tracking with full IMU orientation support.
+Used for: 2D camera tracking with a 6-axis IMU on the head (EKF default).
 
 Note: Accelerometer-driven x/y translation is disabled by default in the filter
 configuration for this mode. The accelerometer is retained for orientation and

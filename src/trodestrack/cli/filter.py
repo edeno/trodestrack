@@ -90,14 +90,13 @@ For best accuracy when all data is available, use trodestrack smooth.
         required=False,
         help=(
             "Path to IMU measurements file. Default state mode "
-            "(2d_cam_3d_imu) expects shape (N_imu, 3) for "
-            "[gyro_z, accel_x, accel_y] in [rad/s, m/s², m/s²]. "
-            "Other state modes: 2d_full / vision_only / imu_only = "
-            "(N_imu, 3) with the same channel order; 2d_cam_3d_imu with "
-            "active vertical velocity = (N_imu, 4) for "
-            "[gyro_z, accel_x, accel_y, accel_z]; "
-            "2d_cam_6dof_imu_orientation = (N_imu, 6) for "
-            "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z]."
+            "(2d_cam_6dof_imu_orientation) expects shape (N_imu, 6) for "
+            "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z] in "
+            "[rad/s, m/s²]. Other state modes: 2d_full / vision_only / "
+            "imu_only / 2d_cam_3d_imu = (N_imu, 3) for "
+            "[gyro_z, accel_x, accel_y]; 2d_cam_3d_imu with active "
+            "vertical velocity = (N_imu, 4) for "
+            "[gyro_z, accel_x, accel_y, accel_z]."
         ),
         metavar="FILE",
     )
@@ -220,11 +219,10 @@ For best accuracy when all data is available, use trodestrack smooth.
         choices=STATE_MODES,
         help=(
             f"State vector layout (default: {_FILTER_DEFAULTS.state_mode}). "
-            "Defaults to 2d_cam_3d_imu, which expects a 3-channel IMU "
-            "[gyro_z, accel_x, accel_y]. Alternatives: 2d_full / "
-            "vision_only / imu_only also use the 3-channel IMU; "
-            "2d_cam_6dof_imu_orientation requires a 6-channel IMU "
-            "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z]; "
+            "The default requires a 6-channel IMU "
+            "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z]. "
+            "Alternatives: 2d_full / vision_only / imu_only / "
+            "2d_cam_3d_imu use a 3-channel IMU [gyro_z, accel_x, accel_y]; "
             "the 3D layouts (3d_euler / 3d_quat / 3d_cam_6dof_imu) "
             "require the experimental `extended_kalman_filter_3d` "
             "entry point and are not runnable through this CLI."
@@ -287,10 +285,11 @@ def run_filter(args: argparse.Namespace) -> None:
     if U_imu.ndim != 2 or U_imu.shape[0] != n_imu or U_imu.shape[1] not in (3, 4, 6):
         print(
             f"Error: IMU measurements shape {U_imu.shape} must be "
-            f"(n_imu={n_imu}, 3 | 4 | 6). Use 3 channels [ω_z, f_x, f_y], "
+            f"(n_imu={n_imu}, 3 | 4 | 6). Use 3 channels [ω_z, f_x, f_y] with "
+            "--state-mode 2d_full, "
             "4 channels [ω_z, f_x, f_y, f_z] with --state-mode "
             "2d_cam_3d_imu, or 6 channels "
-            "[ω_x, ω_y, ω_z, f_x, f_y, f_z] with --state-mode "
+            "[ω_x, ω_y, ω_z, f_x, f_y, f_z] with the default "
             "2d_cam_6dof_imu_orientation.",
             file=sys.stderr,
         )

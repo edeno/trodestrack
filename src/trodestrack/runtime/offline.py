@@ -391,12 +391,13 @@ def rts_smoother(
     U_imu : np.ndarray
         IMU measurements. Shape depends on the state layout:
         - (N_imu, 3) ``[ω_z, f_x, f_y]`` for non-quaternion layouts
-          (``"2d_full"``, ``"vision_only"``, and the default
+          (``"2d_full"``, ``"vision_only"``, and
           ``"2d_cam_3d_imu"`` as a degenerate path that leaves ``vz`` idle);
-        - (N_imu, 4) ``[ω_z, f_x, f_y, f_z]`` for the default
+        - (N_imu, 4) ``[ω_z, f_x, f_y, f_z]`` for the
           ``"2d_cam_3d_imu"`` layout when 3D-velocity dynamics are desired;
         - (N_imu, 6) ``[ω_x, ω_y, ω_z, f_x, f_y, f_z]`` for
-          quaternion-orientation layouts (e.g. ``"3d_cam_6dof_imu"``).
+          quaternion-orientation layouts (the default
+          ``"2d_cam_6dof_imu_orientation"``, and ``"3d_cam_6dof_imu"``).
         Channel-vs-layout compatibility is enforced by
         :func:`trodestrack.models.filter_common.validate_imu_input_shape`.
     t_cam : np.ndarray

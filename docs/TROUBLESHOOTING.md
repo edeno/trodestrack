@@ -900,8 +900,8 @@ JAX_PLATFORMS=cpu uv run pytest -m "slow or benchmark" \
 (the simulator emits a 3-channel ``U_imu`` that matches the 8D
 layout). They do **not** cover the YAML real-data workflow
 (``trodestrack filter --config session.yaml``), the user-facing
-default ``state_mode="2d_cam_3d_imu"`` (10D, needs a 6-channel IMU),
-or quaternion-orientation layouts. Real-data runs additionally pay
+default ``state_mode="2d_cam_6dof_imu_orientation"`` (14D, needs a
+6-channel IMU), or other quaternion-orientation layouts. Real-data runs additionally pay
 the cost of ``run_real_data_safety_check`` (which fits a vision-only
 EKF for comparison) when ``outputs.run_safety_checks: true``,
 roughly doubling filter wall-clock for that path.
@@ -963,7 +963,7 @@ from trodestrack.models.ekf import extended_kalman_filter, EKFConfig
 config_sim = SimpleSimConfig(duration_s=5.0)
 sim = simulate_stationary(position=[0.5, 0.5], config=config_sim, seed=42)
 
-cfg = EKFConfig()  # Add your custom settings here
+cfg = EKFConfig(state_mode="2d_full")  # Add your custom settings here
 result = extended_kalman_filter(
     cfg,
     sim["t_imu"],

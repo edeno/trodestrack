@@ -86,15 +86,15 @@ TrodesTrack consumes IMU data from 6-axis hardware (3-axis gyro +
 depends on the configured ``state_mode``:
 
 - **3 channels** ``[ω_z, f_x, f_y]`` — works with any non-quaternion layout
-  (``"2d_full"``, ``"vision_only"``, and the default ``"2d_cam_3d_imu"``).
+  (``"2d_full"``, ``"vision_only"``, and ``"2d_cam_3d_imu"``).
   In ``"2d_cam_3d_imu"`` this is a degenerate path: ``f_z`` is unobserved
   and ``vz`` stays idle (see `tests/filters/test_imu_shape_validation.py`).
-- **4 channels** ``[ω_z, f_x, f_y, f_z]`` — recommended for the default
+- **4 channels** ``[ω_z, f_x, f_y, f_z]`` — for the
   ``"2d_cam_3d_imu"`` layout when you want 3D velocity. Select these
   columns from your raw 6-axis stream.
 - **6 channels** ``[ω_x, ω_y, ω_z, f_x, f_y, f_z]`` — required for
-  quaternion-orientation layouts (``"2d_cam_6dof_imu_orientation"``,
-  ``"3d_cam_6dof_imu"``).
+  quaternion-orientation layouts: ``"2d_cam_6dof_imu_orientation"``, the EKF
+  default, and ``"3d_cam_6dof_imu"``.
 
 Units must be SI (rad/s for gyro, m/s² for accelerometer), not raw
 sensor counts. ``trodestrack.models.filter_common.validate_imu_input_shape``
@@ -128,7 +128,7 @@ batch CLI.
 from trodestrack.models.ekf import extended_kalman_filter, EKFConfig
 from trodestrack.runtime.offline import rts_smoother
 
-cfg = EKFConfig()
+cfg = EKFConfig(state_mode="2d_full")  # for 3-channel data; the default needs 6 channels
 result = extended_kalman_filter(
     cfg,
     sim["t_imu"],
@@ -161,7 +161,7 @@ truth_pos = X_truth_at_cam[:, :2]  # X_truth is laid out [x, y, vx, vy, theta]
 
 results = []
 for q_pos in [0.01, 0.02, 0.05, 0.1]:
-    cfg = EKFConfig(process_noise_pos=q_pos)
+    cfg = EKFConfig(state_mode="2d_full", process_noise_pos=q_pos)
     layout = get_layout(cfg.state_mode)
     pos_idx = list(layout.pos_idx)[:2]  # x, y columns under the active layout
     result = extended_kalman_filter(

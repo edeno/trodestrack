@@ -250,6 +250,7 @@ def test_heading_update_respects_camera_mask() -> None:
     z_led2 = jnp.array([0.04, 0.0])
 
     config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         use_heading_measurement=True,
         led_distance=0.04,
         measurement_noise_heading=0.01**2,
@@ -341,6 +342,7 @@ def test_heading_update_handles_unknown_led_distance() -> None:
     z_led2 = jnp.array([0.08, 0.0])  # 8 cm baseline
 
     config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         use_heading_measurement=True,
         led_distance=None,  # Force auto-detect path
         measurement_noise_heading=0.01**2,
@@ -392,6 +394,7 @@ def test_auto_detection_estimates_spacing() -> None:
 
     # Config with auto-detection (led_distance=None)
     config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
         process_noise_pos=0.02,
         process_noise_vel=2.0,
         process_noise_heading=0.02,

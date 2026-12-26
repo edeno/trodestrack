@@ -1,16 +1,19 @@
 """Extended Kalman Filter (EKF) for sensor-fused tracking.
 
 The production 2D EKF state vector is selected by ``EKFConfig.state_mode``;
-the default is the 10D ``2d_cam_3d_imu`` layout (see
-``trodestrack.models.state_layout``):
+the default is the 14D ``2d_cam_6dof_imu_orientation`` layout, which replaces the
+heading by the quaternion q (see ``trodestrack.models.state_layout``):
 
-    x_k = [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]^T   (default, 10D)
+    x_k = [x, y, vx, vy, q, b_gx, b_gy, b_gz, b_ax, b_ay, b_az]^T   (default, 14D)
 
-The legacy 8D ``2d_full`` layout is also registered:
+Two layouts for a level sensor are also registered, ``2d_cam_3d_imu`` and the
+legacy ``2d_full``:
+
+    x_k = [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]^T    (10D)
 
     x_k = [x, y, vx, vy, θ, b_gz, b_ax, b_ay]^T              (8D)
 
-Where, common to both:
+Where, common to the last two:
     - (x, y): Position in meters
     - (vx, vy): Velocity in m/s
     - θ: Heading angle in radians
