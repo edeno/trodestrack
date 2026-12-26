@@ -70,6 +70,7 @@ from trodestrack.models.filter_common import (
     led_center_transform,
     normalize_state_orientation,
     psd_solve,
+    scan_imu_steps,
     state_yaw,
     symmetrize,
     update_zupt,
@@ -303,43 +304,22 @@ def _extended_kalman_filter_impl(
         both_leds, only_led1, only_led2, _ = camera_model.subspace(t_idx)
         frame_has_led = mask_cam_jax[t_idx] & (both_leds | only_led1 | only_led2)
 
-        def propagate_from_prev(state_in):
-            frame_steps = (
-                imu_steps.sample_index[t_idx],
-                imu_steps.dt[t_idx],
-                imu_steps.has_imu[t_idx],
-                imu_steps.is_measurement[t_idx],
-            )
-
-            def propagate_imu(state, step):
-                imu_idx, dt, has_imu, is_measurement = step
-                is_valid = imu_idx >= 0
-
-                def do_propagate(s):
-                    u = U_imu_jax[imu_idx]
-                    return predict_step(
-                        s,
-                        u,
-                        dt,
-                        config_for_filter,
-                        frame_has_led,
-                        has_imu=has_imu,
-                        is_measurement=is_measurement,
-                        layout=layout,
-                    )
-
-                def no_propagate(s):
-                    return s
-
-                return lax.cond(is_valid, do_propagate, no_propagate, state), None
-
-            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
-            return state_out
-
-        def no_propagate(state_in):
-            return state_in
-
-        state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
+        state_pred = scan_imu_steps(
+            lambda state, u, step: predict_step(
+                state,
+                u,
+                step.dt,
+                config_for_filter,
+                frame_has_led,
+                has_imu=step.has_imu,
+                is_measurement=step.is_measurement,
+                layout=layout,
+            ),
+            state_prev,
+            imu_steps,
+            t_idx,
+            U_imu_jax,
+        )
 
         state_after_camera, log_lik_camera, rejection = update_step(
             state_pred,
@@ -1309,48 +1289,21 @@ def _extended_kalman_filter_3d_core(
         has_vision = jnp.any(camera_model.valid_coordinates(t_idx))
         has_seen_vision_next = has_seen_vision_prev | has_vision
 
-        def propagate_from_prev(state_in: EKFState) -> EKFState:
-            frame_steps = (
-                imu_steps.sample_index[t_idx],
-                imu_steps.dt[t_idx],
-                imu_steps.has_imu[t_idx],
-                imu_steps.is_measurement[t_idx],
-            )
-
-            def propagate_imu(
-                state_imu: EKFState,
-                step: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
-            ):
-                imu_idx, dt, has_imu, is_measurement = step
-
-                def do_propagate(state_valid: EKFState) -> EKFState:
-                    return predict_step(
-                        state_valid,
-                        U_imu_jax[imu_idx],
-                        dt,
-                        config_for_filter,
-                        has_vision=has_vision,
-                        has_imu=has_imu,
-                        is_measurement=is_measurement,
-                        layout=layout,
-                    )
-
-                state_out = lax.cond(
-                    imu_idx >= 0,
-                    do_propagate,
-                    lambda state_invalid: state_invalid,
-                    state_imu,
-                )
-                return state_out, None
-
-            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
-            return state_out
-
-        state_pred = lax.cond(
-            t_idx == 0,
-            lambda state_in: state_in,
-            propagate_from_prev,
+        state_pred = scan_imu_steps(
+            lambda state, u, step: predict_step(
+                state,
+                u,
+                step.dt,
+                config_for_filter,
+                has_vision,
+                has_imu=step.has_imu,
+                is_measurement=step.is_measurement,
+                layout=layout,
+            ),
             state_prev,
+            imu_steps,
+            t_idx,
+            U_imu_jax,
         )
         predicted_mean = state_pred.mean
         predicted_covariance = state_pred.cov

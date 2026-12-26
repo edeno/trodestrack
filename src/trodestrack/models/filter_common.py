@@ -8,8 +8,9 @@ docstrings and include array shapes and physical units where applicable.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple, TypeVar
 
 import jax.numpy as jnp
 import numpy as np
@@ -3007,6 +3008,51 @@ def compute_imu_steps(
         is_measurement=jnp.asarray(is_measurement),
         has_imu=jnp.asarray(has_imu),
     )
+
+
+Carry = TypeVar("Carry")
+
+
+def scan_imu_steps(
+    advance: Callable[[Carry, jnp.ndarray, ImuSteps], Carry],
+    carry: Carry,
+    imu_steps: ImuSteps,
+    frame_idx: int | jnp.ndarray,
+    U_imu: jnp.ndarray,
+) -> Carry:
+    """Carry a state from the previous camera frame to this one.
+
+    Parameters
+    ----------
+    advance : Callable
+        ``advance(carry, u_imu, step)`` returns the carry after one step. ``u_imu``
+        is that step's IMU sample and ``step`` an :class:`ImuSteps` of scalars.
+    carry : pytree
+        State at the previous frame, with anything else that is accumulated.
+    imu_steps : ImuSteps
+        Steps before every frame, from :func:`compute_imu_steps`.
+    frame_idx : int | jnp.ndarray
+        Frame to arrive at. The first frame has no steps before it.
+    U_imu : jnp.ndarray
+        IMU samples ``(n_imu, n_channels)``.
+
+    Returns
+    -------
+    pytree
+        ``carry`` at ``frame_idx``.
+    """
+
+    def one_step(carry: Carry, step: ImuSteps) -> tuple[Carry, None]:
+        carry = lax.cond(
+            step.sample_index >= 0,
+            lambda c: advance(c, U_imu[step.sample_index], step),
+            lambda c: c,
+            carry,
+        )
+        return carry, None
+
+    steps = tree_util.tree_map(lambda values: values[frame_idx], imu_steps)
+    return lax.scan(one_step, carry, steps)[0]
 
 
 # =============================================================================

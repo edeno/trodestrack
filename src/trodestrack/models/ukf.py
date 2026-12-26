@@ -48,6 +48,7 @@ from trodestrack.models.filter_common import (
     imu_stationary_zupt_gate,
     initialize_state,
     led_center_transform,
+    scan_imu_steps,
     symmetrize,
     update_zupt,
     update_zupt_visual_context,
@@ -712,48 +713,21 @@ def _unscented_kalman_filter_impl(
         both_leds, only_led1, only_led2, _ = camera_model.subspace(t_idx)
         frame_has_led = mask_cam_jax[t_idx] & (both_leds | only_led1 | only_led2)
 
-        # Propagate using IMU samples in this segment
-        def propagate_from_prev(state_in):
-            """Propagate from previous camera frame to current."""
-            frame_steps = (
-                imu_steps.sample_index[t_idx],
-                imu_steps.dt[t_idx],
-                imu_steps.has_imu[t_idx],
-            )
-
-            # Predict forward using each IMU sample
-            def propagate_imu(state, step):
-                """Propagate state with single IMU measurement."""
-                imu_idx, dt, has_imu = step
-                # Skip invalid indices
-                is_valid = imu_idx >= 0
-
-                def do_propagate(s):
-                    u = U_imu_jax[imu_idx]
-                    return predict_step(
-                        s,
-                        u,
-                        dt,
-                        config_for_filter,
-                        frame_has_led,
-                        has_imu=has_imu,
-                        layout=layout,
-                    )
-
-                def no_propagate(s):
-                    return s
-
-                return lax.cond(is_valid, do_propagate, no_propagate, state), None
-
-            state_out, _ = lax.scan(propagate_imu, state_in, frame_steps)
-            return state_out
-
-        def no_propagate(state_in):
-            """First frame: no IMU propagation."""
-            return state_in
-
-        # Use lax.cond to handle first frame
-        state_pred = lax.cond(t_idx == 0, no_propagate, propagate_from_prev, state_prev)
+        state_pred = scan_imu_steps(
+            lambda state, u, step: predict_step(
+                state,
+                u,
+                step.dt,
+                config_for_filter,
+                frame_has_led,
+                has_imu=step.has_imu,
+                layout=layout,
+            ),
+            state_prev,
+            imu_steps,
+            t_idx,
+            U_imu_jax,
+        )
 
         # Camera update: LED center, then heading
         state_after_camera, log_lik_camera, rejection = update_step(

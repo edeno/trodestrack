@@ -30,6 +30,7 @@ from trodestrack.models.filter_common import (
     dynamics_function,
     normalize_state_orientation,
     psd_solve,
+    scan_imu_steps,
     state_yaw,
     symmetrize,
     validate_imu_input_shape,
@@ -229,81 +230,58 @@ def _rts_smoother_impl(
         P_k: jnp.ndarray,
         x_k_lin: jnp.ndarray,
     ):
-        frame_steps = (
-            imu_steps.sample_index[t_idx + 1],
-            imu_steps.dt[t_idx + 1],
-            imu_steps.has_imu[t_idx + 1],
-        )
         in_blackout = has_mask & (~mask_cam_jax[t_idx + 1])
 
-        def propagate_one_imu(carry, step):
-            imu_idx, dt, has_imu = step
-            x_in, P_in, F_accum, x_lin_in = carry
-            is_valid = imu_idx >= 0
-
-            def do_propagate(state_cov_F_lin):
-                x_s, P_s, F_prev, x_lin_s = state_cov_F_lin
-                u = U_imu_jax[imu_idx]
-
-                x_pred, F_k = _transition_mean_and_jacobian(
-                    x_s,
-                    x_lin_s,
-                    u,
-                    dt,
-                    ekf_config=ekf_config,
-                    layout=layout,
-                    has_imu=has_imu,
-                )
-
-                dtype = x_pred.dtype
-                theta = (
-                    x_pred[get_heading_index(layout)]
-                    if has_scalar_heading
-                    else state_yaw(x_pred, layout)
-                )
-                Q_total = assemble_Q(
-                    ekf_config,
-                    theta=theta,
-                    dt=dt,
-                    n=n,
-                    has_vision=jnp.logical_not(in_blackout),
-                    has_imu=has_imu,
-                    dtype=dtype,
-                    orientation_quaternion=(
-                        x_pred[jnp.array(layout.heading_idx, dtype=jnp.int32)]
-                        if layout.has_quaternion_orientation
-                        else None
-                    ),
-                )
-
-                P_pred = F_k @ P_s @ F_k.T + Q_total
-                P_pred = symmetrize(P_pred)
-                F_new = F_k @ F_prev
-                x_lin_pred, _ = _transition_mean_and_jacobian(
-                    x_lin_s,
-                    x_lin_s,
-                    u,
-                    dt,
-                    ekf_config=ekf_config,
-                    layout=layout,
-                    has_imu=has_imu,
-                )
-
-                return (x_pred, P_pred, F_new, x_lin_pred), None
-
-            def no_propagate(state_cov_F_lin):
-                return state_cov_F_lin, None
-
-            return lax.cond(
-                is_valid,
-                do_propagate,
-                no_propagate,
-                (x_in, P_in, F_accum, x_lin_in),
+        def advance(carry, u, step):
+            x_s, P_s, F_prev, x_lin_s = carry
+            x_pred, F_k = _transition_mean_and_jacobian(
+                x_s,
+                x_lin_s,
+                u,
+                step.dt,
+                ekf_config=ekf_config,
+                layout=layout,
+                has_imu=step.has_imu,
             )
 
-        F_init = jnp.eye(n)
-        (x_pred, P_pred, F_total, _), _ = lax.scan(
-            propagate_one_imu, (x_k, P_k, F_init, x_k_lin), frame_steps
+            dtype = x_pred.dtype
+            theta = (
+                x_pred[get_heading_index(layout)]
+                if has_scalar_heading
+                else state_yaw(x_pred, layout)
+            )
+            Q_total = assemble_Q(
+                ekf_config,
+                theta=theta,
+                dt=step.dt,
+                n=n,
+                has_vision=jnp.logical_not(in_blackout),
+                has_imu=step.has_imu,
+                dtype=dtype,
+                orientation_quaternion=(
+                    x_pred[jnp.array(layout.heading_idx, dtype=jnp.int32)]
+                    if layout.has_quaternion_orientation
+                    else None
+                ),
+            )
+
+            P_pred = F_k @ P_s @ F_k.T + Q_total
+            P_pred = symmetrize(P_pred)
+            F_new = F_k @ F_prev
+            x_lin_pred, _ = _transition_mean_and_jacobian(
+                x_lin_s,
+                x_lin_s,
+                u,
+                step.dt,
+                ekf_config=ekf_config,
+                layout=layout,
+                has_imu=step.has_imu,
+            )
+
+            return (x_pred, P_pred, F_new, x_lin_pred)
+
+        x_pred, P_pred, F_total, _ = scan_imu_steps(
+            advance, (x_k, P_k, jnp.eye(n), x_k_lin), imu_steps, t_idx + 1, U_imu_jax
         )
 
         G = psd_solve(P_pred, F_total @ P_k).T
@@ -629,11 +607,6 @@ def _sigma_point_smoother_impl(
         tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]
             m_pred (n,), P_pred (n, n), S_cross = P(x_k, x_{k+1}) (n, n).
         """
-        frame_steps = (
-            imu_steps.sample_index[t_idx + 1],
-            imu_steps.dt[t_idx + 1],
-            imu_steps.has_imu[t_idx + 1],
-        )
 
         # Blackout-aware noise scaling (mirrors EKF RTS smoother)
         # Use target-frame rule to match forward filter behavior
@@ -646,55 +619,46 @@ def _sigma_point_smoother_impl(
         h_idx = get_heading_index(layout)
         has_heading = h_idx < n
 
-        def propagate_one_imu(carry, step):
-            imu_idx, dt, has_imu = step
-            x_in, P_in = carry
-            is_valid = imu_idx >= 0
+        def advance(carry, u, step):
+            x_s, P_s = carry
+            # Generate sigma points
+            sigmas = compute_sigma_points(x_s, P_s, n, lamb)
 
-            def do_propagate(state_cov):
-                x_s, P_s = state_cov
-                # Generate sigma points
-                sigmas = compute_sigma_points(x_s, P_s, n, lamb)
+            # Propagate sigma points
+            def prop_fn(x):
+                return f(x, u, step.dt, step.has_imu)
 
-                # Propagate sigma points
-                def prop_fn(x):
-                    return f(x, U_imu_jax[imu_idx], dt, has_imu)
+            sigmas_prop = vmap(prop_fn)(sigmas)
 
-                sigmas_prop = vmap(prop_fn)(sigmas)
+            # Compute predicted mean
+            m_pred = jnp.tensordot(w_mean, sigmas_prop, axes=1)
 
-                # Compute predicted mean
-                m_pred = jnp.tensordot(w_mean, sigmas_prop, axes=1)
+            dtype = m_pred.dtype
+            theta = m_pred[h_idx] if has_heading else jnp.asarray(0.0, dtype=dtype)
+            Q_total = assemble_Q(
+                ukf_config,
+                theta=theta,
+                dt=step.dt,
+                n=n,
+                has_vision=jnp.logical_not(in_blackout),
+                has_imu=step.has_imu,
+                dtype=dtype,
+            )
 
-                dtype = m_pred.dtype
-                theta = m_pred[h_idx] if has_heading else jnp.asarray(0.0, dtype=dtype)
-                Q_total = assemble_Q(
-                    ukf_config,
-                    theta=theta,
-                    dt=dt,
-                    n=n,
-                    has_vision=jnp.logical_not(in_blackout),
-                    has_imu=has_imu,
-                    dtype=dtype,
-                )
+            # Compute predicted covariance
+            deviations = sigmas_prop - m_pred
+            P_pred = jnp.tensordot(
+                w_cov,
+                vmap(jnp.outer, in_axes=(0, 0))(deviations, deviations),
+                axes=1,
+            )
+            P_pred = P_pred + Q_total
 
-                # Compute predicted covariance
-                deviations = sigmas_prop - m_pred
-                P_pred = jnp.tensordot(
-                    w_cov,
-                    vmap(jnp.outer, in_axes=(0, 0))(deviations, deviations),
-                    axes=1,
-                )
-                P_pred = P_pred + Q_total
+            return m_pred, P_pred
 
-                return m_pred, P_pred
-
-            def no_propagate(state_cov):
-                return state_cov
-
-            return lax.cond(is_valid, do_propagate, no_propagate, (x_in, P_in)), None
-
-        # Propagate through all IMU samples
-        (x_pred, P_pred), _ = lax.scan(propagate_one_imu, (x_k, P_k), frame_steps)
+        x_pred, P_pred = scan_imu_steps(
+            advance, (x_k, P_k), imu_steps, t_idx + 1, U_imu_jax
+        )
 
         # Compute cross-covariance for smoother gain
         # We do one more sigma-point transform from x_k to x_pred
@@ -703,17 +667,13 @@ def _sigma_point_smoother_impl(
 
         # Propagate these sigma points through all IMU steps
         def propagate_sigma_through_all_imu(sigma_start):
-            def prop_one(x_in, step):
-                imu_idx, dt, has_imu = step
-                is_valid = imu_idx >= 0
-
-                def do_prop(x):
-                    return f(x, U_imu_jax[imu_idx], dt, has_imu)
-
-                return lax.cond(is_valid, do_prop, lambda x: x, x_in), None
-
-            x_out, _ = lax.scan(prop_one, sigma_start, frame_steps)
-            return x_out
+            return scan_imu_steps(
+                lambda x, u, step: f(x, u, step.dt, step.has_imu),
+                sigma_start,
+                imu_steps,
+                t_idx + 1,
+                U_imu_jax,
+            )
 
         sigmas_pred = vmap(propagate_sigma_through_all_imu)(sigmas_k)
 
