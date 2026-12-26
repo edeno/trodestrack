@@ -36,7 +36,7 @@ def test_accelerometer_integrates_to_true_velocity(fs_imu: float) -> None:
     assert np.any(bounced)
 
     # Each sample covers the step that ends at it, seen from the heading at the
-    # start of that step. That heading is not recorded for the first sample.
+    # start of that step. No step ends at the first sample.
     theta = sim["X_truth"][:-1, 4]
     c, s = np.cos(theta), np.sin(theta)
     force = sim["U_imu"][1:, 1:3]
@@ -47,6 +47,33 @@ def test_accelerometer_integrates_to_true_velocity(fs_imu: float) -> None:
 
     np.testing.assert_allclose(integrated, velocity[1:], atol=1e-9)
     np.testing.assert_allclose(sim["accel_world_truth"][1:], accel_world, atol=1e-9)
+
+
+def test_first_sample_is_the_starting_state() -> None:
+    """No time has passed at the first sample, so nothing has moved or drifted."""
+    start = np.array([0.6, 0.7, 0.3, -0.2, 0.5])
+    sim = simulate_rat_imu(
+        _noiseless_config(
+            m0=start,
+            P0=np.zeros((5, 5)),
+            gyro_bias_rw_density=0.01,
+            accel_bias_rw_density=0.01,
+        )
+    )
+
+    assert sim["t_imu"][0] == 0.0
+    np.testing.assert_allclose(sim["X_truth"][0], start, atol=1e-12)
+    np.testing.assert_array_equal(sim["U_imu"][0], 0.0)
+    assert sim["bias_gyro"][0] == 0.0
+    assert not np.allclose(sim["X_truth"][1], start)
+
+
+def test_gyro_integrates_to_true_heading() -> None:
+    sim = simulate_rat_imu(_noiseless_config())
+    heading = np.unwrap(sim["X_truth"][:, 4])
+    turned = np.cumsum(sim["U_imu"][1:, 0]) * np.diff(sim["t_imu"])[0]
+
+    np.testing.assert_allclose(heading[0] + turned, heading[1:], atol=1e-9)
 
 
 def test_speed_does_not_depend_on_imu_rate() -> None:
