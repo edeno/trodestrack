@@ -882,6 +882,56 @@ def test_quaternion_translation_jacobian_includes_gyro_bias() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "state_mode", ["2d_cam_6dof_imu_orientation", "3d_cam_6dof_imu"]
+)
+def test_camera_frames_do_not_repeat_a_gravity_measurement(state_mode: str) -> None:
+    """A sample held up to extra camera frames says nothing new about tilt."""
+    layout = get_layout(state_mode)
+    roll = layout.heading_idx[1]
+    # Without gyro noise, splitting a step changes nothing else about the tilt.
+    config = EKFConfig(
+        state_mode=state_mode,
+        process_noise_heading=0.0,
+        imu_gyro_noise_density=0.0,
+        enable_zupt=False,
+    )
+    t_imu = np.array([0.0, 0.01])
+    u_imu = np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 9.81], (2, 1))
+    mean = jnp.zeros(layout.n).at[layout.heading_idx[0]].set(1.0)
+    prior = FilterState(mean, jnp.eye(layout.n) * 0.01)
+
+    def tilt_variance(n_frames: int) -> float:
+        t_cam = np.linspace(0.0, 0.01, n_frames)
+        if state_mode.startswith("2d"):
+            hidden = np.full((n_frames, 2), np.nan)
+            result = extended_kalman_filter(
+                config,
+                t_imu,
+                u_imu,
+                t_cam,
+                hidden,
+                hidden,
+                np.zeros(n_frames, dtype=bool),
+                initial_state=prior,
+            )
+        else:
+            result = extended_kalman_filter_3d(
+                config,
+                t_imu,
+                u_imu,
+                t_cam,
+                np.full((n_frames, 2, 3), np.nan),
+                np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]]),
+                initial_state=prior,
+            )
+        return float(result.filtered_covariances[-1, roll, roll])
+
+    once = tilt_variance(2)
+    assert once < 0.9 * 0.01  # the one real sample does count
+    assert tilt_variance(5) == pytest.approx(once, rel=0.005)
+
+
 def test_ekf_3d_iekf_iterations_do_not_recount_linear_measurement() -> None:
     layout = get_layout("3d_cam_6dof_imu")
     mean = jnp.zeros(layout.n)

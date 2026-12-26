@@ -302,10 +302,11 @@ def _extended_kalman_filter_impl(
                 imu_steps.sample_index[t_idx],
                 imu_steps.dt[t_idx],
                 imu_steps.has_imu[t_idx],
+                imu_steps.is_measurement[t_idx],
             )
 
             def propagate_imu(state, step):
-                imu_idx, dt, has_imu = step
+                imu_idx, dt, has_imu, is_measurement = step
                 is_valid = imu_idx >= 0
 
                 def do_propagate(s):
@@ -317,6 +318,7 @@ def _extended_kalman_filter_impl(
                         config_for_filter,
                         frame_has_led,
                         has_imu=has_imu,
+                        is_measurement=is_measurement,
                         layout=layout,
                     )
 
@@ -469,6 +471,7 @@ def predict_step(
     has_vision: bool = True,
     *,
     has_imu: bool | jnp.ndarray = True,
+    is_measurement: bool | jnp.ndarray = True,
     layout: StateLayout,
 ) -> EKFState:
     """EKF prediction step using IMU measurement.
@@ -488,6 +491,10 @@ def predict_step(
         blackout-aware Q scaling).
     has_imu : bool, default True
         Whether ``u_imu`` describes this step; see ``ImuSteps.has_imu``.
+    is_measurement : bool, default True
+        Whether the step ends at the sample itself; see ``ImuSteps.is_measurement``.
+        Only then does the accelerometer correct the tilt, so that a sample held
+        up to a camera frame is not counted twice.
     layout : StateLayout
         State index mapping.
 
@@ -569,6 +576,7 @@ def predict_step(
     predicted_state = EKFState(mean=m_pred, cov=P_pred)
 
     if layout.has_quaternion_orientation:
+        use_gravity = jnp.logical_and(has_imu, is_measurement)
         with_gravity = _apply_gravity_orientation_update(
             predicted_state,
             u_imu,
@@ -576,7 +584,7 @@ def predict_step(
             layout=layout,
         )
         predicted_state = jax.tree.map(
-            lambda new, old: jnp.where(has_imu, new, old),
+            lambda new, old: jnp.where(use_gravity, new, old),
             with_gravity,
             predicted_state,
         )
@@ -1315,13 +1323,14 @@ def _extended_kalman_filter_3d_core(
                 imu_steps.sample_index[t_idx],
                 imu_steps.dt[t_idx],
                 imu_steps.has_imu[t_idx],
+                imu_steps.is_measurement[t_idx],
             )
 
             def propagate_imu(
                 state_imu: EKFState,
-                step: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
+                step: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
             ):
-                imu_idx, dt, has_imu = step
+                imu_idx, dt, has_imu, is_measurement = step
 
                 def do_propagate(state_valid: EKFState) -> EKFState:
                     return predict_step(
@@ -1331,6 +1340,7 @@ def _extended_kalman_filter_3d_core(
                         config_for_filter,
                         has_vision=has_vision,
                         has_imu=has_imu,
+                        is_measurement=is_measurement,
                         layout=layout,
                     )
 
