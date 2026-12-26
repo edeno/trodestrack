@@ -243,7 +243,7 @@ def estimate_orientation(
         else np.asarray(camera.heading, dtype=float)
     )
     quats, gyro_biases, camera_yaw_update_mask = _orientation_scan_core_jit(
-        jnp.asarray(t_arr),
+        jnp.asarray(np.diff(t_arr)),  # in float64: float32 cannot resolve Unix time
         jnp.asarray(gyro_arr),
         jnp.asarray(accel_arr),
         jnp.asarray(gravity_mask),
@@ -297,7 +297,7 @@ def _wrap_angle_jax(angle: jnp.ndarray) -> jnp.ndarray:
 
 
 def _orientation_scan_core(
-    t_imu: jnp.ndarray,
+    dt_imu: jnp.ndarray,
     gyro_xyz: jnp.ndarray,
     accel_xyz: jnp.ndarray,
     gravity_update_mask: jnp.ndarray,
@@ -315,9 +315,9 @@ def _orientation_scan_core(
     # Stationary accelerometer specific force points along +z in the world
     # frame (sensor reads +g at rest with level mounting), matching
     # imu_gravity_body=(0, 0, +g) used by the EKF dynamics path.
-    gravity_unit_world = jnp.array([0.0, 0.0, 1.0], dtype=t_imu.dtype)
-    q0 = _canonicalize_quaternion(initial_quaternion.astype(t_imu.dtype))
-    bias0 = initial_gyro_bias.astype(t_imu.dtype)
+    gravity_unit_world = jnp.array([0.0, 0.0, 1.0], dtype=dt_imu.dtype)
+    q0 = _canonicalize_quaternion(initial_quaternion.astype(dt_imu.dtype))
+    bias0 = initial_gyro_bias.astype(dt_imu.dtype)
 
     def step(carry, inputs):
         q, gyro_bias, since_camera = carry
@@ -382,7 +382,7 @@ def _orientation_scan_core(
         return (q_next, bias_next, since_camera), (q_next, bias_next, use_camera)
 
     scan_inputs = (
-        jnp.diff(t_imu),
+        dt_imu,
         gyro_xyz[:-1],
         accel_xyz[1:],
         gravity_update_mask[1:],
@@ -391,7 +391,7 @@ def _orientation_scan_core(
     )
     _, (quats_tail, biases_tail, camera_tail) = lax.scan(
         step,
-        (q0, bias0, jnp.zeros((), dtype=t_imu.dtype)),
+        (q0, bias0, jnp.zeros((), dtype=dt_imu.dtype)),
         scan_inputs,
     )
     quats = jnp.concatenate([q0[None, :], quats_tail], axis=0)

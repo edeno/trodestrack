@@ -107,6 +107,20 @@ def test_yaw_rotation_tracks_gyro_without_roll_pitch_drift() -> None:
     assert result.diagnostics.quaternion_norm_max < 1.0 + 2e-7
 
 
+def test_unix_timestamps_give_the_same_orientation() -> None:
+    t_imu = np.arange(0.0, 2.0, 0.01)
+    gyro = np.zeros((t_imu.size, 3))
+    gyro[:, 2] = 0.8
+    accel = np.tile([0.0, 0.0, 9.80665], (t_imu.size, 1))
+
+    session_time, unix_time = (
+        estimate_orientation(t_imu=t_imu + start, gyro_xyz=gyro, accel_xyz=accel)
+        for start in (0.0, 1_700_000_000.0)
+    )
+
+    np.testing.assert_allclose(unix_time.yaw, session_time.yaw, atol=1e-4)
+
+
 def test_default_initial_gyro_bias_does_not_erase_slow_yaw() -> None:
     yaw_rate = 0.1
     t_imu = np.linspace(0.0, 10.0, 1_001)
