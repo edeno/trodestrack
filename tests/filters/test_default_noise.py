@@ -144,6 +144,12 @@ def test_heading_noise_follows_the_mode() -> None:
     assert replace(camera_only, process_noise_heading=0.02).heading_noise == 0.02
 
 
+def test_only_the_heading_noise_may_be_left_unset() -> None:
+    assert EKFConfig(process_noise_heading=None).heading_noise > 0
+    with pytest.raises(ValueError, match="process_noise_vel must be a finite"):
+        EKFConfig(process_noise_vel=None)
+
+
 def test_biases_are_learned_and_smoothed_errors_are_honest(foraging: Foraging) -> None:
     """Compared with the truth, which a consistently wrong sign cannot satisfy."""
     gyro_bias, accel_bias = 0.05, np.array([0.3, -0.2])

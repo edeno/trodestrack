@@ -401,9 +401,9 @@ class FilterCoreConfig:
         )
         for fname in non_negative_fields:
             value = getattr(self, fname)
-            if value is None:  # an unset process_noise_heading has a valid default
-                continue
-            if not np.isfinite(value) or value < 0:
+            if value is None and fname == "process_noise_heading":
+                continue  # unset, see heading_noise
+            if value is None or not np.isfinite(value) or value < 0:
                 raise ValueError(
                     f"{fname} must be a finite non-negative variance/spectral "
                     f"density (squared physical units); got {value!r}."
