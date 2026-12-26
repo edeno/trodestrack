@@ -157,6 +157,57 @@ def quaternion_from_rotation_vector(
     return normalize_quaternion(quat)
 
 
+def quaternion_to_rotation_vector(quat: jnp.ndarray) -> jnp.ndarray:
+    """Convert a unit quaternion to the shortest rotation vector.
+
+    Parameters
+    ----------
+    quat : jnp.ndarray
+        Scalar-first unit quaternion ``(4,)``. ``quat`` and ``-quat`` are the same
+        rotation and give the same result.
+
+    Returns
+    -------
+    jnp.ndarray
+        Rotation vector ``(3,)`` in rad, at most pi long. Inverse of
+        ``quaternion_from_rotation_vector``.
+    """
+    quat = jnp.where(quat[0] < 0.0, -quat, quat)
+    sin_half = jnp.linalg.norm(quat[1:])
+    is_small = sin_half < 1e-6
+    angle = 2.0 * jnp.arctan2(sin_half, quat[0])
+    return quat[1:] * jnp.where(is_small, 2.0, angle / jnp.where(is_small, 1, sin_half))
+
+
+def rotation_vector_jacobian(rotation_vector: jnp.ndarray) -> jnp.ndarray:
+    """Turn of the body caused by a small change of a rotation vector.
+
+    Parameters
+    ----------
+    rotation_vector : jnp.ndarray
+        Rotation vector ``r`` ``(3,)`` in rad, shorter than 2 pi.
+
+    Returns
+    -------
+    jnp.ndarray
+        Matrix ``M`` of shape ``(3, 3)``, the right Jacobian of the rotation group:
+        ``exp(r + dr) = exp(r) exp(M @ dr)`` for small ``dr``.
+    """
+    x, y, z = rotation_vector
+    angle = jnp.linalg.norm(rotation_vector)
+    # The direct formula loses precision in float32 at small angles
+    is_small = angle < 0.5
+    safe = jnp.where(is_small, 1.0, angle)
+    cubic = jnp.where(
+        is_small,
+        1.0 / 6.0 - angle**2 / 120.0 + angle**4 / 5040.0,
+        (safe - jnp.sin(safe)) / safe**3,
+    )
+    quadratic = 0.5 * jnp.sinc(angle / (2.0 * jnp.pi)) ** 2
+    cross = jnp.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    return jnp.eye(3) - quadratic * cross + cubic * cross @ cross
+
+
 def body_rotation_to_quaternion(quat: jnp.ndarray) -> jnp.ndarray:
     """Jacobian of a quaternion with respect to a small rotation of the body.
 

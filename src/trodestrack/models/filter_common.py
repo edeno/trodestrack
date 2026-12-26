@@ -21,11 +21,14 @@ from trodestrack.models.quaternion import (
     body_rotation_to_quaternion,
     integrate_body_gyro,
     normalize_quaternion,
+    quaternion_conjugate,
     quaternion_from_rotation_vector,
     quaternion_multiply,
+    quaternion_to_rotation_vector,
     quaternion_to_yaw,
     rotate_vector_body_to_world,
     rotate_vector_world_to_body,
+    rotation_vector_jacobian,
 )
 from trodestrack.models.state_layout import (
     STATE_MODES,
@@ -1353,6 +1356,197 @@ def normalize_state_orientation(
     quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
     quat = normalize_quaternion(state[quat_idx])
     return state.at[quat_idx].set(quat)
+
+
+def state_difference(
+    state: jnp.ndarray,
+    reference: jnp.ndarray,
+    layout: StateLayout,
+) -> jnp.ndarray:
+    """Correction that takes one state to another.
+
+    Parameters
+    ----------
+    state : jnp.ndarray
+        State to reach ``(n,)``.
+    reference : jnp.ndarray
+        State to start from ``(n,)``.
+    layout : StateLayout
+        State index mapping.
+
+    Returns
+    -------
+    jnp.ndarray
+        Correction ``(n,)`` for ``apply_correction``. A scalar heading takes the
+        short way around. For a quaternion ``q``, the four values are ``J @ r``,
+        where ``r`` is the rotation of the body (rad, body axes) and ``J`` is
+        ``body_rotation_to_quaternion(q)``.
+    """
+    difference = state - reference
+    if layout.has_heading_2d:
+        h_idx = get_heading_index(layout)
+        return difference.at[h_idx].set(wrap_angle(difference[h_idx]))
+    if not layout.has_quaternion_orientation:
+        return difference
+    quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+    quat = reference[quat_idx]
+    turn = quaternion_to_rotation_vector(
+        quaternion_multiply(quaternion_conjugate(quat), state[quat_idx])
+    )
+    return difference.at[quat_idx].set(body_rotation_to_quaternion(quat) @ turn)
+
+
+def _correction_turn(
+    state: jnp.ndarray, correction: jnp.ndarray, layout: StateLayout
+) -> jnp.ndarray:
+    """Rotation of the body ``(3,)`` in a correction, the inverse of ``J @ r``."""
+    quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+    return 4.0 * body_rotation_to_quaternion(state[quat_idx]).T @ correction[quat_idx]
+
+
+def rebase_jacobian(
+    new_reference: jnp.ndarray,
+    reference: jnp.ndarray,
+    layout: StateLayout,
+    turn_map: jnp.ndarray | None = None,
+) -> jnp.ndarray:
+    """Matrix that expresses a small error relative to another reference state.
+
+    The four quaternion values of an error describe a small rotation of the body,
+    and which four values these are depends on the orientation of the reference. The
+    length of the quaternion, which is no error of the orientation, stays apart. Its
+    small variance keeps covariances positive definite.
+
+    Parameters
+    ----------
+    new_reference : jnp.ndarray
+        State that the result is relative to ``(n,)``.
+    reference : jnp.ndarray
+        State that the error is relative to ``(n,)``.
+    layout : StateLayout
+        State index mapping.
+    turn_map : jnp.ndarray | None
+        Matrix ``(3, 3)`` applied to the rotation on the way, None for the same
+        rotation in body axes.
+
+    Returns
+    -------
+    jnp.ndarray
+        Matrix ``(n, n)``, the identity for layouts without a quaternion.
+    """
+    matrix = jnp.eye(layout.n, dtype=reference.dtype)
+    if not layout.has_quaternion_orientation:
+        return matrix
+    quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+    new_quat, quat = new_reference[quat_idx], reference[quat_idx]
+    to_quat = body_rotation_to_quaternion(new_quat)
+    if turn_map is not None:
+        to_quat = to_quat @ turn_map
+    to_turn = 4.0 * body_rotation_to_quaternion(quat).T
+    block = to_quat @ to_turn + jnp.outer(new_quat, quat)
+    return matrix.at[quat_idx[:, None], quat_idx[None, :]].set(block)
+
+
+def correction_jacobian(
+    state: jnp.ndarray,
+    correction: jnp.ndarray,
+    layout: StateLayout,
+) -> jnp.ndarray:
+    """How a small change of a correction moves the corrected state.
+
+    Parameters
+    ----------
+    state : jnp.ndarray
+        State before the correction ``(n,)``.
+    correction : jnp.ndarray
+        Correction ``(n,)``.
+    layout : StateLayout
+        State index mapping.
+
+    Returns
+    -------
+    jnp.ndarray
+        Matrix ``(n, n)``, the identity for layouts without a quaternion.
+    """
+    if not layout.has_quaternion_orientation:
+        return jnp.eye(layout.n, dtype=state.dtype)
+    turn = _correction_turn(state, correction, layout)
+    corrected = _add_correction(state, correction, layout)
+    return rebase_jacobian(corrected, state, layout, rotation_vector_jacobian(turn))
+
+
+def difference_jacobian(
+    state: jnp.ndarray,
+    reference: jnp.ndarray,
+    layout: StateLayout,
+) -> jnp.ndarray:
+    """How a small error of ``state`` changes ``state_difference``.
+
+    Parameters
+    ----------
+    state : jnp.ndarray
+        State to reach ``(n,)``.
+    reference : jnp.ndarray
+        State to start from ``(n,)``.
+    layout : StateLayout
+        State index mapping.
+
+    Returns
+    -------
+    jnp.ndarray
+        Matrix ``(n, n)``, the identity for layouts without a quaternion.
+    """
+    if not layout.has_quaternion_orientation:
+        return jnp.eye(layout.n, dtype=state.dtype)
+    turn = _correction_turn(
+        reference, state_difference(state, reference, layout), layout
+    )
+    turn_map = jnp.linalg.inv(rotation_vector_jacobian(turn))
+    return rebase_jacobian(reference, state, layout, turn_map)
+
+
+def _add_correction(
+    state: jnp.ndarray, correction: jnp.ndarray, layout: StateLayout
+) -> jnp.ndarray:
+    """Corrected state ``(n,)``."""
+    corrected = normalize_state_orientation(state + correction, layout)
+    if not layout.has_quaternion_orientation:
+        return corrected
+    quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
+    turn = quaternion_from_rotation_vector(_correction_turn(state, correction, layout))
+    quat = normalize_quaternion(quaternion_multiply(state[quat_idx], turn))
+    return corrected.at[quat_idx].set(quat)
+
+
+def apply_correction(
+    mean: jnp.ndarray,
+    correction: jnp.ndarray,
+    cov: jnp.ndarray,
+    layout: StateLayout,
+) -> FilterState:
+    """Correct a state, turning the body instead of adding to the quaternion.
+
+    Parameters
+    ----------
+    mean : jnp.ndarray
+        State before the correction ``(n,)``.
+    correction : jnp.ndarray
+        Correction ``(n,)``, such as smoother gain times residual.
+    cov : jnp.ndarray
+        Covariance after the correction ``(n, n)``, still relative to ``mean``.
+    layout : StateLayout
+        State index mapping.
+
+    Returns
+    -------
+    FilterState
+        Corrected mean, and the covariance relative to it.
+    """
+    corrected = _add_correction(mean, correction, layout)
+    if layout.has_quaternion_orientation:
+        rebase = correction_jacobian(mean, correction, layout)
+        cov = symmetrize(rebase @ cov @ rebase.T)
+    return FilterState(corrected, cov)
 
 
 def gravity_compensate(accel_world: jnp.ndarray, g: float = 9.81) -> jnp.ndarray:
