@@ -320,8 +320,9 @@ def _orientation_scan_core(
     bias0 = initial_gyro_bias.astype(t_imu.dtype)
 
     def step(carry, inputs):
-        q, gyro_bias = carry
+        q, gyro_bias, since_camera = carry
         dt, gyro_prev, accel_now, use_gravity, heading_now, use_camera = inputs
+        since_camera = since_camera + dt
 
         omega = gyro_prev - gyro_bias
         q_pred = _canonicalize_quaternion(integrate_body_gyro(q, omega, dt))
@@ -360,9 +361,15 @@ def _orientation_scan_core(
                 jnp.array([0.0, 0.0, yaw_delta], dtype=q_in.dtype)
             )
             q_out = _canonicalize_quaternion(quaternion_multiply(delta_q, q_in))
-            bias_out = bias_in.at[2].add(
-                -camera_yaw_bias_correction_gain * yaw_error * dt
+            # The error built up since the last camera frame, over many IMU samples.
+            # After a long gap the gain alone would overshoot, so never correct by
+            # more than the bias that explains the whole error.
+            bias_step = jnp.minimum(
+                camera_yaw_bias_correction_gain * since_camera, 1.0 / since_camera
             )
+            # Yaw is a turn about the vertical, which a tilted sensor spreads over its axes.
+            vertical_body = rotate_vector_world_to_body(q_out, gravity_unit_world)
+            bias_out = bias_in - bias_step * yaw_error * vertical_body
             return q_out, bias_out
 
         q_next, bias_next = lax.cond(
@@ -371,7 +378,8 @@ def _orientation_scan_core(
             lambda state: state,
             (q_gravity, bias_gravity),
         )
-        return (q_next, bias_next), (q_next, bias_next, use_camera)
+        since_camera = jnp.where(use_camera, 0.0, since_camera)
+        return (q_next, bias_next, since_camera), (q_next, bias_next, use_camera)
 
     scan_inputs = (
         jnp.diff(t_imu),
@@ -381,9 +389,9 @@ def _orientation_scan_core(
         camera_heading[1:],
         valid_camera_heading[1:],
     )
-    (_, _), (quats_tail, biases_tail, camera_tail) = lax.scan(
+    _, (quats_tail, biases_tail, camera_tail) = lax.scan(
         step,
-        (q0, bias0),
+        (q0, bias0, jnp.zeros((), dtype=t_imu.dtype)),
         scan_inputs,
     )
     quats = jnp.concatenate([q0[None, :], quats_tail], axis=0)

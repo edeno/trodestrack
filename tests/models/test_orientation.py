@@ -142,6 +142,69 @@ def test_high_linear_acceleration_is_gated_out() -> None:
     assert result.gravity_update_mask[190:].all()
 
 
+def _bias_from_resting_animal(
+    fs_imu: float, duration_s: float, gyro_bias_z: float, gap_s: float = 0.0
+) -> np.ndarray:
+    """Estimate the yaw gyro bias of a still animal that starts with a camera gap."""
+    t_imu = np.arange(0.0, duration_s, 1.0 / fs_imu)
+    gyro = np.zeros((t_imu.size, 3))
+    gyro[:, 2] = gyro_bias_z
+    accel = np.tile([0.0, 0.0, 9.80665], (t_imu.size, 1))
+    t_cam = np.arange(gap_s, duration_s, 1.0 / 25.0)
+    led1 = np.tile([-0.02, 0.0], (t_cam.size, 1))
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=gyro,
+        accel_xyz=accel,
+        config=OrientationEstimatorConfig(initial_gyro_bias_rad_s=np.zeros(3)),
+        t_cam=t_cam,
+        led1=led1,
+        led2=-led1,
+    )
+    return np.asarray(result.gyro_bias_rad_s)[:, 2]
+
+
+def test_yaw_bias_learning_does_not_depend_on_imu_rate() -> None:
+    """The camera teaches the bias, so extra IMU samples must not slow it down."""
+    slow, fast = (
+        _bias_from_resting_animal(fs, duration_s=60.0, gyro_bias_z=0.02)[-1]
+        for fs in (100.0, 400.0)
+    )
+    assert slow == pytest.approx(fast, rel=0.05)
+    assert 0.1 * 0.02 < fast < 0.02
+
+
+def test_yaw_bias_does_not_overshoot_after_a_camera_gap() -> None:
+    """The first heading after a gap holds the drift of the whole gap."""
+    bias = _bias_from_resting_animal(
+        100.0, duration_s=40.0, gyro_bias_z=0.02, gap_s=30.0
+    )
+    # Without the cap the first frame alone would add 0.36 rad/s.
+    assert np.all(bias < 0.02 * 1.15)
+    assert bias[-1] > 0.02 * 0.9
+
+
+def test_camera_teaches_the_bias_of_an_upside_down_sensor() -> None:
+    """There a gyro offset about its z-axis turns the estimate the other way."""
+    t_imu = np.arange(0.0, 60.0, 0.01)
+    t_cam = np.arange(0.0, 60.0, 1.0 / 30.0)
+    led1 = np.tile([-0.02, 0.0], (t_cam.size, 1))
+
+    result = estimate_orientation(
+        t_imu=t_imu,
+        gyro_xyz=np.tile([0.0, 0.0, 0.02], (t_imu.size, 1)),
+        accel_xyz=np.tile([0.0, 0.0, -GRAVITY], (t_imu.size, 1)),
+        t_cam=t_cam,
+        led1=led1,
+        led2=-led1,
+        config=OrientationEstimatorConfig(
+            initial_quaternion=np.array([0.0, 1.0, 0.0, 0.0])  # rolled over by 180 deg
+        ),
+    )
+
+    assert 0.1 * 0.02 < result.gyro_bias_rad_s[-1, 2] < 0.02
+
+
 def test_camera_yaw_correction_reduces_gyro_bias_drift() -> None:
     true_yaw_rate = 0.25
     gyro_bias_z = 0.04
