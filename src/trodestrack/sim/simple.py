@@ -23,6 +23,9 @@ import numpy as np
 
 from .utils import SimOut, density_to_sample_std
 
+# Distance between the rear (LED1) and front (LED2) LED
+LED_DISTANCE_M = 0.04
+
 
 @dataclass
 class SimpleSimConfig:
@@ -269,10 +272,14 @@ def simulate_stationary(
     cam_noise_x = rng.normal(0.0, config.cam_noise_std, T_cam)
     cam_noise_y = rng.normal(0.0, config.cam_noise_std, T_cam)
 
+    # LED1 sits behind the body center
+    dx = 0.5 * LED_DISTANCE_M * np.cos(heading)
+    dy = 0.5 * LED_DISTANCE_M * np.sin(heading)
+
     Z_cam_led1 = np.column_stack(
         [
-            position[0] + cam_noise_x,
-            position[1] + cam_noise_y,
+            position[0] - dx + cam_noise_x,
+            position[1] - dy + cam_noise_y,
         ]
     )
     # Match rat_imu's convention: dropped frames carry NaN LED coordinates
@@ -287,7 +294,10 @@ def simulate_stationary(
     # Ground truth LED positions (before noise/swaps/reflections)
     # Simple sims don't apply swaps or reflections
     led1_truth_cam = np.column_stack(
-        [position[0] * np.ones(T_cam), position[1] * np.ones(T_cam)]
+        [
+            np.full(T_cam, position[0] - dx),
+            np.full(T_cam, position[1] - dy),
+        ]
     )
     led2_truth_cam = np.full((T_cam, 2), np.nan)  # No LED2 in stationary
 
@@ -427,10 +437,14 @@ def simulate_constant_velocity(
     x_cam = initial_position[0] + vx * t_cam_exp
     y_cam = initial_position[1] + vy * t_cam_exp
 
+    # LED1 sits behind the body center
+    dx = 0.5 * LED_DISTANCE_M * np.cos(heading)
+    dy = 0.5 * LED_DISTANCE_M * np.sin(heading)
+
     Z_cam_led1 = np.column_stack(
         [
-            x_cam + cam_noise_x,
-            y_cam + cam_noise_y,
+            x_cam - dx + cam_noise_x,
+            y_cam - dy + cam_noise_y,
         ]
     )
     # Match rat_imu's convention: dropped frames carry NaN LED coordinates
@@ -443,7 +457,7 @@ def simulate_constant_velocity(
 
     # Ground truth LED positions (before noise/swaps/reflections)
     # Simple sims don't apply swaps or reflections
-    led1_truth_cam = np.column_stack([x_cam, y_cam])
+    led1_truth_cam = np.column_stack([x_cam - dx, y_cam - dy])
     led2_truth_cam = np.full((T_cam, 2), np.nan)  # No LED2 in constant velocity
 
     # Artifact tracking (simple sims don't apply swaps/reflections)
@@ -620,9 +634,8 @@ def simulate_circular(
     # Generate actual LED positions: LED1 = back, LED2 = front
     # Heading is tangent to circle (perpendicular to radius)
     heading_cam = angle_cam + np.pi / 2
-    led_distance = 0.04  # 4 cm between LEDs
-    dx = 0.5 * led_distance * np.cos(heading_cam)
-    dy = 0.5 * led_distance * np.sin(heading_cam)
+    dx = 0.5 * LED_DISTANCE_M * np.cos(heading_cam)
+    dy = 0.5 * LED_DISTANCE_M * np.sin(heading_cam)
 
     # LED1 = back LED (center - offset along heading)
     Z_cam_led1 = np.column_stack(
