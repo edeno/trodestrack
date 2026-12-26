@@ -449,7 +449,7 @@ def plot_nees_histogram(
     Parameters
     ----------
     nees : NDArray[np.float64]
-        NEES values (N,).
+        NEES values (N,). Values that are not finite are left out.
     state_dim : int
         State dimensionality (degrees of freedom for χ²).
     confidence : float, default 0.95
@@ -475,6 +475,7 @@ def plot_nees_histogram(
     """
     if nees.ndim != 1:
         raise ValueError(f"Expected 1D NEES array, got shape {nees.shape}")
+    nees = nees[np.isfinite(nees)]
 
     apply_tufte_style()
 
@@ -537,7 +538,7 @@ def plot_nis_histogram(
     Parameters
     ----------
     nis : NDArray[np.float64]
-        NIS values (N,).
+        NIS values (N,). Values that are not finite are left out.
     measurement_dim : int
         Measurement dimensionality (degrees of freedom for χ²).
     confidence : float, default 0.95
@@ -563,6 +564,7 @@ def plot_nis_histogram(
     """
     if nis.ndim != 1:
         raise ValueError(f"Expected 1D NIS array, got shape {nis.shape}")
+    nis = nis[np.isfinite(nis)]
 
     apply_tufte_style()
 
