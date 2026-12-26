@@ -11,6 +11,11 @@ from typing import TypeVar
 
 import numpy as np
 
+from trodestrack.models.state_layout import STATE_MODES
+
+# ``imu_only`` needs the accelerometer to move the animal, which these runs cannot set.
+ARRAY_STATE_MODES = tuple(mode for mode in STATE_MODES if mode != "imu_only")
+
 F = TypeVar("F", bound=Callable[..., None])
 
 

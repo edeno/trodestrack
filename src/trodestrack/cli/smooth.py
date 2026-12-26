@@ -40,6 +40,7 @@ from trodestrack.cli.config_workflow import (
     write_config_metadata,
 )
 from trodestrack.cli.utils import (
+    ARRAY_STATE_MODES,
     friendly_cli_errors,
     load_data_file,
     require_cli_inputs,
@@ -53,7 +54,6 @@ from trodestrack.models.filter_common import (
     UNMEASURED_TURN_NOISE,
     FilterCoreConfig,
 )
-from trodestrack.models.state_layout import STATE_MODES
 from trodestrack.runtime.offline import rts_smoother
 
 _FILTER_DEFAULTS = FilterCoreConfig()
@@ -117,10 +117,9 @@ producing lower-variance trajectories than forward filtering alone.
             "(2d_cam_6dof_imu_orientation) expects shape (N_imu, 6) for "
             "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z] in "
             "[rad/s, m/s²]. Other state modes: 2d_full / vision_only / "
-            "imu_only / 2d_cam_3d_imu = (N_imu, 3) for "
-            "[gyro_z, accel_x, accel_y]; 2d_cam_3d_imu with active "
-            "vertical velocity = (N_imu, 4) for "
-            "[gyro_z, accel_x, accel_y, accel_z]."
+            "2d_cam_3d_imu = (N_imu, 3) for "
+            "[gyro_z, accel_x, accel_y]; 2d_cam_3d_imu also takes "
+            "(N_imu, 4) for [gyro_z, accel_x, accel_y, accel_z]."
         ),
         metavar="FILE",
     )
@@ -245,12 +244,12 @@ producing lower-variance trajectories than forward filtering alone.
         "--state-mode",
         type=str,
         default=None,
-        choices=STATE_MODES,
+        choices=ARRAY_STATE_MODES,
         help=(
             f"State vector layout (default: {_FILTER_DEFAULTS.state_mode}). "
             "The default requires a 6-channel IMU "
             "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z]. "
-            "Alternatives: 2d_full / vision_only / imu_only / "
+            "Alternatives: 2d_full / vision_only / "
             "2d_cam_3d_imu use a 3-channel IMU [gyro_z, accel_x, accel_y]; "
             "the 3D layouts (3d_euler / 3d_quat / 3d_cam_6dof_imu) "
             "require the experimental `extended_kalman_filter_3d` "
