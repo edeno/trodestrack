@@ -401,13 +401,15 @@ def _extended_kalman_filter_impl(
 
         # The stored estimate is the filtered one; only the prediction of the next
         # frame starts from the widened state.
-        state_next = doubt_rejected_state(
-            state_filt,
-            layout,
-            rejection=rejection,
-            runs=rejection_runs,
-            dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
-        )
+        state_next = state_filt
+        if config_for_filter.use_mahalanobis_gating:
+            state_next = doubt_rejected_state(
+                state_filt,
+                layout,
+                rejection=rejection,
+                runs=rejection_runs,
+                dt=t_cam_jax[jnp.minimum(t_idx + 1, n_cam - 1)] - t_cam_jax[t_idx],
+            )
 
         carry_next = (
             state_next,
