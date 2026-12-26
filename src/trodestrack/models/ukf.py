@@ -69,6 +69,7 @@ from trodestrack.models.process_noise import assemble_Q
 from trodestrack.models.sensors.camera_position import CameraPositionModel
 from trodestrack.models.sensors.event_location import (
     EventLocationModel,
+    ResolvedEvents,
     resolve_event_inputs,
     update_event_location,
 )
@@ -641,7 +642,6 @@ def update_step(
 UNSCENTED_KALMAN_FILTER_STATIC_ARGNAMES = (
     "layout",
     "config_for_filter",
-    "max_events_per_frame",
 )
 # Buffer donation not beneficial: input shapes (N_cam, 2) don't match output shapes (N_cam, n)
 # XLA cannot reuse donated buffers when shapes differ. Donation only helps when input
@@ -658,15 +658,11 @@ def _unscented_kalman_filter_impl(
     Z_cam_led2_jax: jnp.ndarray,
     mask_cam_jax: jnp.ndarray,
     conf_cam_jax: jnp.ndarray | None,
-    event_source_anchors_jax: jnp.ndarray,
-    event_source_covariances_jax: jnp.ndarray,
-    event_indices_per_frame_jax: jnp.ndarray,
-    event_delays_per_frame_jax: jnp.ndarray,
+    events: ResolvedEvents,
     imu_steps: ImuSteps,
     *,
     config_for_filter: UKFConfig,
     layout: StateLayout,
-    max_events_per_frame: int,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array, Array]:
     """Core UKF implementation staged under ``jax.jit``."""
     n_cam = int(t_cam_jax.shape[0])
@@ -692,10 +688,10 @@ def _unscented_kalman_filter_impl(
     )
 
     event_model = EventLocationModel(
-        source_anchors=event_source_anchors_jax,
-        source_covariances=event_source_covariances_jax,
+        source_anchors=events.anchors,
+        source_covariances=events.covariances,
         layout=layout,
-        max_events_per_frame=max_events_per_frame,
+        max_events_per_frame=events.indices.shape[1],
         dtype=initial_state.mean.dtype,
     )
 
@@ -785,12 +781,11 @@ def _unscented_kalman_filter_impl(
             layout=layout,
         )
 
-        event_source_indices = event_indices_per_frame_jax[t_idx]
         state_filt, log_lik_event = update_event_location(
             state_after_zupt,
             event_model,
-            event_source_indices,
-            event_delays_per_frame_jax[t_idx],
+            events.indices[t_idx],
+            events.delays[t_idx],
         )
 
         log_lik_k = log_lik_camera + log_lik_zupt + log_lik_event
@@ -1041,13 +1036,7 @@ def unscented_kalman_filter(
     # Host-side, because the number of steps depends on the timestamps
     imu_steps = compute_imu_steps(t_imu, t_cam)
 
-    (
-        event_source_anchors_jax,
-        event_source_covariances_jax,
-        event_indices_per_frame_jax,
-        event_delays_per_frame_jax,
-        max_events_per_frame,
-    ) = resolve_event_inputs(
+    events = resolve_event_inputs(
         event_source_anchors,
         event_source_covariances,
         event_indices_per_frame,
@@ -1075,14 +1064,10 @@ def unscented_kalman_filter(
         Z_cam_led2_jax,
         mask_cam_jax,
         conf_cam_jax,
-        event_source_anchors_jax,
-        event_source_covariances_jax,
-        event_indices_per_frame_jax,
-        event_delays_per_frame_jax,
+        events,
         imu_steps,
         config_for_filter=config_for_filter,
         layout=layout,
-        max_events_per_frame=max_events_per_frame,
     )
 
     return UKFResult(

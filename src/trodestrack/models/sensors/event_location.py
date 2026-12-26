@@ -19,6 +19,8 @@ keyword instead of forcing the protocol shape.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -60,16 +62,24 @@ def _coerce_event_floats(arr, *, name: str) -> np.ndarray:
     return raw.astype(float, copy=False)
 
 
+class ResolvedEvents(NamedTuple):
+    """Validated event arrays that the filters scan over."""
+
+    anchors: jnp.ndarray  # (n_sources, 2)
+    covariances: jnp.ndarray  # (n_sources, 2, 2)
+    indices: jnp.ndarray  # (n_cam, max_events_per_frame), -1 padded
+    delays: jnp.ndarray  # (n_cam, max_events_per_frame), s
+
+
 def _empty_event_channel(
     n_cam: int, pad_width: int = NO_EVENT_PAD_WIDTH
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, int]:
+) -> ResolvedEvents:
     """No-op event channel: one dummy source, all-sentinel indices."""
-    return (
+    return ResolvedEvents(
         jnp.zeros((1, 2), dtype=jnp.float32),
         jnp.broadcast_to(jnp.eye(2, dtype=jnp.float32), (1, 2, 2)),
         jnp.full((n_cam, pad_width), -1, dtype=jnp.int32),
         jnp.zeros((n_cam, pad_width), dtype=jnp.float32),
-        pad_width,
     )
 
 
@@ -81,7 +91,7 @@ def resolve_event_inputs(
     *,
     n_cam: int,
     func_name: str = "kalman_filter",
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, int]:
+) -> ResolvedEvents:
     """Validate optional event arguments and return JAX-ready dense arrays.
 
     Shared between ``extended_kalman_filter`` and
@@ -221,12 +231,11 @@ def resolve_event_inputs(
     if n_sources == 0:
         return _empty_event_channel(n_cam)
 
-    return (
+    return ResolvedEvents(
         jnp.asarray(anchors, dtype=jnp.float32),
         jnp.asarray(covariances, dtype=jnp.float32),
         jnp.asarray(indices, dtype=jnp.int32),
         jnp.asarray(delays, dtype=jnp.float32),
-        int(indices.shape[1]),
     )
 
 
