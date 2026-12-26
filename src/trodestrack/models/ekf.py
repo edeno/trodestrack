@@ -751,7 +751,11 @@ def update_step(
             # update; for subsequent IEKF iterations it shifts the
             # innovation so the same prior absorbs the linearization
             # change instead of the posterior of the previous step.
-            corrected_innovation = innovation + H @ (iterate.mean - prior.mean)
+            moved = iterate.mean - prior.mean
+            if layout.has_heading_2d:
+                h_idx = get_heading_index(layout)
+                moved = moved.at[h_idx].set(wrap_angle(moved[h_idx]))
+            corrected_innovation = innovation + H @ moved
 
             updated, nis, log_lik = ekf_projected_update(
                 prior,

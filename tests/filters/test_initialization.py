@@ -9,10 +9,13 @@ from scipy.spatial.transform import Rotation
 
 from trodestrack.models.ekf import (
     EKFConfig,
+    EKFState,
     extended_kalman_filter,
     extended_kalman_filter_3d,
+    update_step,
 )
 from trodestrack.models.filter_common import initialize_state
+from trodestrack.models.sensors.camera_position import CameraPositionModel
 from trodestrack.models.state_layout import get_layout
 from trodestrack.models.ukf import UKFConfig, unscented_kalman_filter
 
@@ -92,3 +95,44 @@ def test_3d_filter_starts_from_the_observed_orientation(
     quats = np.asarray(result.filtered_means)[:, quat_idx]
     error = Rotation.from_quat(quats, scalar_first=True) * truth.inv()
     assert np.rad2deg(np.max(error.magnitude())) < 15.0
+
+
+@pytest.mark.parametrize("prior_heading", [np.pi - 0.1, -np.pi + 0.1])
+def test_iterated_update_crosses_plus_minus_pi(prior_heading: float) -> None:
+    """Where the angle wraps must not change the iterated update."""
+    layout = get_layout("2d_full")
+    config = EKFConfig(
+        state_mode="2d_full",
+        led_distance=LED_DISTANCE,
+        measurement_noise_pos=1e-6,
+        num_iter=3,
+    )
+    cov = np.eye(layout.n) * 1e-4
+    cov[layout.heading_idx, layout.heading_idx] = 0.04
+
+    def corrected_heading(start: float, turn: float) -> float:
+        leds = _led_pair(np.zeros((1, 2)), np.array([start + turn]))
+        mean = np.zeros(layout.n)
+        mean[layout.heading_idx] = start
+        camera = CameraPositionModel(
+            led_distance=LED_DISTANCE,
+            measurement_noise_base=config.measurement_noise_pos,
+            layout=layout,
+            z_led1_all=jnp.asarray(leds[0]),
+            z_led2_all=jnp.asarray(leds[1]),
+        )
+        state, *_ = update_step(
+            EKFState(jnp.asarray(mean), jnp.asarray(cov)),
+            camera,
+            0,
+            True,
+            config,
+            layout=layout,
+        )
+        change = float(state.mean[layout.heading_idx]) - start
+        return float(np.angle(np.exp(1j * change)))
+
+    turn = 0.2 * np.sign(prior_heading)
+    assert corrected_heading(prior_heading, turn) == pytest.approx(
+        corrected_heading(0.0, turn), abs=1e-3
+    )
