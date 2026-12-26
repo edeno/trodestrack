@@ -497,7 +497,7 @@ except ValueError as e:
 # positional args raises TypeError before the shape check runs.
 try:
     cfg = EKFConfig(state_mode="2d_full")
-    bad_U_imu = np.zeros((100, 7))  # 7 channels is not a valid layout
+    bad_U_imu = np.zeros((len(sim["t_imu"]), 7))  # 7 channels is not a valid layout
     result = extended_kalman_filter(
         cfg,
         sim["t_imu"], bad_U_imu, sim["t_cam_exp"],
