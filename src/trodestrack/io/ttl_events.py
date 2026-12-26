@@ -274,25 +274,13 @@ def per_frame_event_indices(
 
     n_events_kept_total = int(frame_idx.size)
     if n_events_kept_total == 0:
-        if n_events_total > 0:
-            raise ValueError(
-                f"All {n_events_total} TTL events were dropped (edge mismatch: "
-                f"{n_dropped_edge_mismatch}, before t_cam: "
-                f"{n_dropped_before_t_cam}, after t_cam: "
-                f"{n_dropped_after_t_cam}). Check that the configured "
-                "active_edge matches your source, and that the IMU/camera "
-                "clock-offset is correct."
-            )
-        # Defensive: n_events_total == 0 was already returned above.
-        return (
-            out,
-            delays,
-            _build_diagnostics(
-                n_dropped_edge_mismatch,
-                n_dropped_before_t_cam,
-                n_dropped_after_t_cam,
-                0,
-            ),
+        raise ValueError(
+            f"All {n_events_total} TTL events were dropped (edge mismatch: "
+            f"{n_dropped_edge_mismatch}, before t_cam: "
+            f"{n_dropped_before_t_cam}, after t_cam: "
+            f"{n_dropped_after_t_cam}). Check that the configured "
+            "active_edge matches your source, and that the IMU/camera "
+            "clock-offset is correct."
         )
 
     # Tally kept events per user-facing source id.

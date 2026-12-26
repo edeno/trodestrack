@@ -49,12 +49,14 @@ from trodestrack.cli.utils import (
 )
 from trodestrack.io import write_session_diagnostics
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
-from trodestrack.models.filter_common import FilterCoreConfig
+from trodestrack.models.filter_common import (
+    UNMEASURED_TURN_NOISE,
+    FilterCoreConfig,
+)
 from trodestrack.models.state_layout import STATE_MODES
 from trodestrack.runtime.offline import rts_smoother
 
 _FILTER_DEFAULTS = FilterCoreConfig()
-_VISION_DEFAULTS = FilterCoreConfig(state_mode="vision_only", enable_zupt=False)
 _LEGACY_REQUIRED_ARGS = (
     "imu_timestamps",
     "imu_measurements",
@@ -185,7 +187,7 @@ producing lower-variance trajectories than forward filtering alone.
         "--process-noise-heading",
         type=float,
         default=None,
-        help=f"Heading process noise (default: {_FILTER_DEFAULTS.heading_noise:.2e} rad²/s, or {_VISION_DEFAULTS.heading_noise:.2e} for vision_only)",
+        help=f"Heading process noise (default: {_FILTER_DEFAULTS.heading_noise:.2e} rad²/s, or {UNMEASURED_TURN_NOISE:.2e} for vision_only)",
     )
     filter_group.add_argument(
         "--process-noise-gyro-bias",
