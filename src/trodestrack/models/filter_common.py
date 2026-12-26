@@ -645,20 +645,22 @@ def symmetrize(matrix: jnp.ndarray) -> jnp.ndarray:
 def adaptive_diagonal_boost(
     matrix: jnp.ndarray,
     *,
-    absolute_floor: float = 1e-9,
     relative_scale: float = 1e-6,
 ) -> jnp.ndarray:
-    """Return a scale-aware diagonal boost for PSD Cholesky operations."""
+    """Return a diagonal boost that is small relative to a PSD matrix.
 
-    mean_diag = jnp.trace(matrix) / matrix.shape[-1]
-    relative_boost = relative_scale * jnp.maximum(jnp.abs(mean_diag), 1.0)
-    return jnp.maximum(jnp.asarray(absolute_floor, dtype=matrix.dtype), relative_boost)
+    The entries of ``matrix`` must share one unit. :func:`psd_solve` handles
+    matrices that mix units.
+    """
+    mean_diag = jnp.abs(jnp.trace(matrix)) / matrix.shape[-1]
+    # Only keeps an all-zero matrix invertible.
+    smallest = jnp.asarray(1e-20, dtype=matrix.dtype)
+    return jnp.maximum(relative_scale * mean_diag, smallest)
 
 
 def psd_solve(
     matrix: jnp.ndarray,
     rhs: jnp.ndarray,
-    diagonal_boost: float = 1e-9,
     relative_diagonal_boost: float = 1e-6,
 ) -> jnp.ndarray:
     """Solve A x = b for PSD matrices via Cholesky factorization.
@@ -669,24 +671,31 @@ def psd_solve(
         Positive semi-definite matrix A (k, k).
     rhs : jnp.ndarray
         Right-hand side b. Shape (k,) or (k, m).
-    diagonal_boost : float, optional
-        Small value added to diag(A) to improve numerical stability.
+    relative_diagonal_boost : float, optional
+        Fraction by which every diagonal entry is increased for stability.
 
     Returns
     -------
     jnp.ndarray
         Solution x with shape matching rhs.
+
+    Notes
+    -----
+    The matrix is scaled to a unit diagonal first. State covariances mix units,
+    from squared meters down to tiny bias variances, so a boost of one absolute
+    size would swamp the small entries.
     """
 
     matrix = symmetrize(matrix)
-    boost = adaptive_diagonal_boost(
-        matrix,
-        absolute_floor=diagonal_boost,
-        relative_scale=relative_diagonal_boost,
-    )
-    stabilized = matrix + boost * jnp.eye(matrix.shape[-1], dtype=matrix.dtype)
-    chol, lower = cho_factor(stabilized, lower=True)
-    return cho_solve((chol, lower), rhs)
+    diagonal = jnp.diag(matrix)
+    # A coordinate without uncertainty keeps its zero row and gets a unit pivot.
+    is_zero = diagonal == 0.0
+    scale = jnp.where(is_zero, 1.0, 1.0 / jnp.sqrt(jnp.where(is_zero, 1.0, diagonal)))
+    scaled = matrix * scale[:, None] * scale[None, :]
+    pivots = jnp.where(is_zero, 1.0, relative_diagonal_boost)
+    chol, lower = cho_factor(scaled + jnp.diag(pivots), lower=True)
+    rhs_scale = scale if rhs.ndim == 1 else scale[:, None]
+    return rhs_scale * cho_solve((chol, lower), rhs_scale * rhs)
 
 
 def joseph_update(
