@@ -2007,8 +2007,8 @@ def doubt_rejected_state(
     return FilterState(mean.astype(state.mean.dtype), cov.astype(state.cov.dtype))
 
 
-def led_center_transform(R_diag: Array) -> tuple[Array, Array]:
-    """Replace LED1's slot in the camera measurement with the LED center.
+def led_center_transform(R_diag: Array, use_center: Array) -> tuple[Array, Array]:
+    """Put the LED center in LED1's slot of the camera measurement, if wanted.
 
     The center is weighted by precision, which makes its noise independent of
     the separation between the LEDs. The heading can then be updated from the
@@ -2018,25 +2018,30 @@ def led_center_transform(R_diag: Array) -> tuple[Array, Array]:
     ----------
     R_diag : Array
         Noise variances ``(4,)`` of ``[x1, y1, x2, y2]`` (m²).
+    use_center : Array
+        Boolean scalar. If False, the measurement stays as it is.
 
     Returns
     -------
     transform : Array
         Matrix ``(4, 4)`` taking ``[x1, y1, x2, y2]`` to
-        ``[x_center, y_center, x2, y2]``.
+        ``[x_center, y_center, x2, y2]``, or the identity.
     R_transformed : Array
-        Variances ``(4,)`` of the transformed measurement. The last two entries
-        belong to LED2 alone, which must not be used together with the center.
+        Variances ``(4,)`` of the transformed measurement. LED2 must not be used
+        together with the center.
     """
     precision1, precision2 = 1.0 / R_diag[:2], 1.0 / R_diag[2:]
     center_var = 1.0 / (precision1 + precision2)
-    transform = jnp.block(
+    center_transform = jnp.block(
         [
             [jnp.diag(precision1 * center_var), jnp.diag(precision2 * center_var)],
             [jnp.zeros((2, 2)), jnp.eye(2)],
         ]
     ).astype(R_diag.dtype)
-    return transform, jnp.concatenate([center_var, R_diag[2:]])
+    return (
+        jnp.where(use_center, center_transform, jnp.eye(4)),
+        jnp.where(use_center, jnp.concatenate([center_var, R_diag[2:]]), R_diag),
+    )
 
 
 def apply_lifted_inverse(
