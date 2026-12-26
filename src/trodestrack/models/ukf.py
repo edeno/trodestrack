@@ -1174,9 +1174,6 @@ def unscented_kalman_filter(
             Z_cam_led1_jax,
             Z_cam_led2_jax,
             mask_cam_jax,
-            dt_cam=jnp.mean(
-                jnp.diff(t_cam_jax)
-            ),  # Keep as JAX scalar for JIT compatibility
             led_distance=config_for_filter.led_distance,
             layout=get_layout(config_for_filter.state_mode),
         )

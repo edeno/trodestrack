@@ -93,7 +93,7 @@ def test_initialize_state_returns_filter_state() -> None:
     led2 = jnp.array([[0.04, 0.0], [0.08, 0.0]])
     mask = jnp.array([True, True])
 
-    state = initialize_state(led1, led2, mask, dt_cam=1.0 / 30.0, led_distance=0.04)
+    state = initialize_state(led1, led2, mask, led_distance=0.04)
 
     assert isinstance(state, FilterState)
     assert state.mean.shape == (8,)
@@ -106,7 +106,7 @@ def test_initialize_state_ignores_partial_coordinate_nan_leds() -> None:
     led2 = jnp.array([[jnp.nan, 0.0], [1.04, 2.0]])
     mask = jnp.array([True, True])
 
-    state = initialize_state(led1, led2, mask, dt_cam=1.0 / 30.0, led_distance=0.04)
+    state = initialize_state(led1, led2, mask, led_distance=0.04)
 
     np.testing.assert_allclose(state.mean[:2], [1.02, 2.0], atol=1e-6)
     np.testing.assert_allclose(state.mean[4], 0.0, atol=1e-6)

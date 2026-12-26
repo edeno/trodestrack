@@ -157,9 +157,7 @@ def test_initialize_state_vision_only_layout() -> None:
     led2 = jnp.array([[0.14, 0.2], [jnp.nan, jnp.nan]], dtype=jnp.float32)
     mask = jnp.array([True, False])
 
-    state = initialize_state(
-        led1, led2, mask, dt_cam=jnp.array(1 / 30.0), led_distance=0.04, layout=layout
-    )
+    state = initialize_state(led1, led2, mask, led_distance=0.04, layout=layout)
 
     # Expect 5D state for vision_only
     assert state.mean.shape[0] == layout.n == 5

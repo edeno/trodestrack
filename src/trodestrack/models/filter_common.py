@@ -2068,7 +2068,6 @@ def initialize_state(
     led1_obs: jnp.ndarray,
     led2_obs: jnp.ndarray,
     observation_mask: jnp.ndarray,
-    dt_cam: float | jnp.ndarray,
     led_distance: float = 0.04,
     *,
     layout: StateLayout | None = None,
@@ -2083,8 +2082,6 @@ def initialize_state(
         LED2 observations (N, 2) in meters.
     observation_mask : jnp.ndarray
         Observation validity mask (N,), boolean.
-    dt_cam : float or jnp.ndarray
-        Camera frame interval (s). JAX scalar allowed for JIT.
     led_distance : float, default 0.04
         LED spacing (m) used to infer heading when both LEDs visible.
     layout : StateLayout, optional
@@ -2143,34 +2140,6 @@ def initialize_state(
         ),
     )
 
-    def compute_velocity() -> jnp.ndarray:
-        idx1 = valid_indices[0]
-        idx2 = valid_indices[1]
-        dt = (idx2 - idx1) * dt_cam
-
-        led1_1, led2_1 = led1_obs[idx1], led2_obs[idx1]
-        led1_2, led2_2 = led1_obs[idx2], led2_obs[idx2]
-
-        led1_1_valid = jnp.isfinite(led1_1).all()
-        led2_1_valid = jnp.isfinite(led2_1).all()
-        led1_2_valid = jnp.isfinite(led1_2).all()
-        led2_2_valid = jnp.isfinite(led2_2).all()
-
-        pos1 = jnp.where(
-            led1_1_valid & led2_1_valid,
-            (led1_1 + led2_1) / 2.0,
-            jnp.where(led1_1_valid, led1_1, led2_1),
-        )
-        pos2 = jnp.where(
-            led1_2_valid & led2_2_valid,
-            (led1_2 + led2_2) / 2.0,
-            jnp.where(led1_2_valid, led1_2, led2_2),
-        )
-        return (pos2 - pos1) / dt
-
-    # Only compute velocity if we have at least 2 valid frames
-    vel_init = compute_velocity() if len(valid_indices) >= 2 else jnp.zeros(2)
-
     led_vec = pos_led2 - pos_led1
     heading_from_leds = jnp.arctan2(led_vec[1], led_vec[0])
     heading_init = jnp.where(led1_valid & led2_valid, heading_from_leds, 0.0)
@@ -2182,8 +2151,8 @@ def initialize_state(
         [
             pos_init[0],
             pos_init[1],
-            vel_init[0],
-            vel_init[1],
+            0.0,
+            0.0,
             heading_init,
             0.0,
             0.0,
@@ -2194,15 +2163,20 @@ def initialize_state(
     # When *no* LED frame is valid we fall back to (0, 0) for position
     # and (0, 0) for velocity — that mean is arbitrary, so the prior has
     # to advertise that arbitrariness through a wide variance instead of
-    # the tight 0.01 m / 0.1 m/s defaults used when at least one frame
+    # the 0.1 m / 0.5 m/s defaults used when at least one frame
     # observed an LED. Without this widening the docstring's "large
     # uncertainty" claim was wrong: an all-invalid LED stream produced
     # an over-confident origin prior (pos_var = 1e-4) that the filter
     # then anchored against.
-    pos_var_valid = 0.01**2
+    # The first frame is used again as the first update, so the prior around it must
+    # be wide compared with LED noise. It also has to cover the offset of a single
+    # LED from the center.
+    pos_var_valid = 0.1**2
     pos_var_uninformative = 10.0**2  # ~10 m std covers any reasonable arena
     pos_var = jnp.where(has_valid_obs, pos_var_valid, pos_var_uninformative)
-    vel_var_valid = 0.1**2
+    # The velocity starts unknown. Two noisy frames 33 ms apart would only pin it to
+    # about 0.3 m/s; the filter learns it from the frames that follow.
+    vel_var_valid = 0.5**2
     vel_var_uninformative = 1.0**2  # 1 m/s std covers any reasonable speed
     vel_var = jnp.where(has_valid_obs, vel_var_valid, vel_var_uninformative)
 

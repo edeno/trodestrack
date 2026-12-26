@@ -97,13 +97,11 @@ def test_initialize_state_from_camera():
     led1_obs = jnp.array([[1.0, 2.0], [1.0, 2.0], [1.0, 2.0]])
     led2_obs = jnp.array([[1.04, 2.0], [1.04, 2.0], [1.04, 2.0]])
     mask = jnp.array([True, True, True])
-    dt_cam = 1.0 / 30.0
 
     state = initialize_state(
         led1_obs=led1_obs,
         led2_obs=led2_obs,
         observation_mask=mask,
-        dt_cam=dt_cam,
         led_distance=0.04,
     )
 
@@ -127,13 +125,11 @@ def test_initialize_state_handles_missing_data():
     led1_obs = jnp.array([[1.0, 2.0], [jnp.nan, jnp.nan], [jnp.nan, jnp.nan]])
     led2_obs = jnp.array([[1.04, 2.0], [jnp.nan, jnp.nan], [jnp.nan, jnp.nan]])
     mask = jnp.array([True, False, False])
-    dt_cam = 1.0 / 30.0
 
     state = initialize_state(
         led1_obs=led1_obs,
         led2_obs=led2_obs,
         observation_mask=mask,
-        dt_cam=dt_cam,
         led_distance=0.04,
     )
 
@@ -202,8 +198,11 @@ def test_ekf_stationary_rejects_imu_drift(sim_config, ekf_config):
     assert pos_var_final < 3 * pos_var_mid, (
         f"Covariance growing unbounded: {pos_var_final:.2e} > 3*{pos_var_mid:.2e}"
     )
-    # Check absolute bound (shouldn't exceed 0.5 mm² for stationary with good camera)
-    assert pos_var_final < 5e-4, f"Position variance {pos_var_final:.2e} too large"
+    # Only LED1 is visible and a still animal does not reveal its heading, so the
+    # center can be anywhere on a circle of half the LED spacing (2 cm) around it.
+    assert pos_var_final < 2 * 0.02**2, (
+        f"Position variance {pos_var_final:.2e} too large"
+    )
 
 
 # =============================================================================
