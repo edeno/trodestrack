@@ -20,7 +20,7 @@ camera:
   led2_y_column: yloc2
 
 imu:
-  sample_hold_strategy: gyro_z_change
+  sample_hold_strategy: any_gyro_change
   # Older headstages; newer modular stacking headstages need 0.0153.
   gyro_scale_dps_per_lsb: 0.070
   accel_scale_g_per_lsb: 0.000061

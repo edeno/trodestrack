@@ -367,6 +367,28 @@ def test_small_clock_lag_is_accepted(tmp_path: Path) -> None:
     assert _calibration_error(_write_session(tmp_path, shifted, np.eye(3))) is None
 
 
+def test_each_gyro_update_becomes_one_sample(tmp_path: Path) -> None:
+    """Rows repeat held values, and the accelerometer updates later than the gyro."""
+    recording = _recording(duration_s=20.0)
+    gyro = recording.gyro_body.copy()
+    gyro[::2, 0] += 0.5  # never the same twice in a row
+    gyro[:, 2] = 0.0  # as on a sideways headstage
+    rows_per_sample = 10
+    accel = np.repeat(recording.accel_body, rows_per_sample, axis=0)
+    config = _write_session(
+        tmp_path,
+        recording._replace(
+            t_imu=np.arange(gyro.shape[0] * rows_per_sample) * 0.001,
+            gyro_body=np.repeat(gyro, rows_per_sample, axis=0),
+            accel_body=np.concatenate([accel[:1], accel[:-1]]),
+        ),
+        np.eye(3),
+        imu={"sample_hold_strategy": None, "run_calibration": False},
+    )
+
+    np.testing.assert_allclose(load_session(config).t_imu, recording.t_imu, atol=1e-6)
+
+
 def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
     tmp_path: Path,
 ) -> None:

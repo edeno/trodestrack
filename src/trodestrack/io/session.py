@@ -576,14 +576,13 @@ def _remove_sample_hold(imu_df: pd.DataFrame, config: SessionConfig) -> pd.DataF
     strategy = config.imu.sample_hold_strategy
     if strategy == "none":
         return imu_df.copy()
-    if strategy == "gyro_z_change":
-        col = config.imu.axis_map["gyro_z"]
-        values = imu_df[col].to_numpy()
-        keep = np.concatenate([[True], np.diff(values) != 0])
-    else:
-        cols = [config.imu.axis_map[name] for name in _axis_names()]
-        values = imu_df[cols].to_numpy()
-        keep = np.concatenate([[True], np.any(np.diff(values, axis=0) != 0, axis=1)])
+    names = {
+        "gyro_z_change": ("gyro_z",),
+        "any_gyro_change": ("gyro_x", "gyro_y", "gyro_z"),
+        "any_axis_change": _axis_names(),
+    }[strategy]
+    values = imu_df[[config.imu.axis_map[name] for name in names]].to_numpy()
+    keep = np.concatenate([[True], np.any(np.diff(values, axis=0) != 0, axis=1)])
     return imu_df.loc[keep].copy()
 
 

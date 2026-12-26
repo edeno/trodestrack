@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `io.ttl_events.per_frame_event_indices` returns `(indices, delays, diagnostics)`. Pass the delays to the EKF or UKF as `event_delays_per_frame`; without them events count as simultaneous with their frame. `EventChannel` has a matching `delays_per_frame`.
 - `UKFConfig` defaults to `alpha=0.5, kappa=0` instead of `alpha=1.732, kappa=1`. The old sigma points lay 5.7 standard deviations out, which wraps around for an unknown heading. `UKFConfig.aggressive()` still gives the old spread. With two LEDs results do not change measurably.
 - `ukf.update_heading` is now the same function as `ekf.update_heading` and no longer takes `config`.
+- `imu.sample_hold_strategy` has a new default, `any_gyro_change`, which keeps a row when any gyro axis changed. The old default, `gyro_z_change`, also dropped new samples whose gyro z happened to repeat, above all on a sideways sensor.
 - `models.filter_common.compute_imu_index_arrays` is replaced by `compute_imu_steps`, which returns the sample, duration, and measured/held flag of every prediction step.
 - The SpikeGadgets/Trodes example and the README and quickstart templates now use `led_identity.mode: none`, because Trodes' colour-tracked labels rarely swap.
 

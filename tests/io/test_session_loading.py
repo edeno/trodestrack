@@ -84,7 +84,7 @@ outputs:
     assert session.Z_cam_led2.shape == (3, 2)
     assert session.mask_cam.tolist() == [True, True, True]
     assert session.led_distance == pytest.approx(0.04)
-    assert session.diagnostics["loader"]["sample_hold_strategy"] == "gyro_z_change"
+    assert session.diagnostics["loader"]["sample_hold_strategy"] == "any_gyro_change"
 
 
 def test_orientation_mode_keeps_six_channel_imu(tmp_path):

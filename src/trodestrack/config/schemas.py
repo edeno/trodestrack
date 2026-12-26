@@ -73,9 +73,14 @@ class IMUConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["2d", "3d"] = "3d"
-    sample_hold_strategy: Literal["gyro_z_change", "any_axis_change", "none"] = (
-        "gyro_z_change"
-    )
+    # Which rows of the sample-and-held recording count as new samples: those where any
+    # gyro axis changed, where any axis changed, where gyro z changed, or all of them.
+    # Trodes headstages update the gyro and the accelerometer at different moments, so
+    # any_axis_change yields two rows per sample. gyro_z_change misses samples whose
+    # gyro z happens to repeat, above all on a sideways sensor.
+    sample_hold_strategy: Literal[
+        "any_gyro_change", "any_axis_change", "gyro_z_change", "none"
+    ] = "any_gyro_change"
     time_offset_s: float = 0.0
 
     # Sensor scales must be strictly positive. Negative scale would
