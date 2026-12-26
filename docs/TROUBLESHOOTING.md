@@ -462,13 +462,12 @@ sim['Z_cam_led1'][swap_mask], sim['Z_cam_led2'][swap_mask] = \
        print("No dropouts in this session.")
    ```
 
-2. **Check IMU-only drift:**
+2. **Check the state before the dropout:** the animal keeps its last velocity and the
+   gyro turns it, so a wrong velocity or gyro bias carries on through the gap.
    ```python
-   # During dropout, filter relies on IMU only
-   # Check if IMU bias estimates are converged before dropout
    layout = get_layout(cfg.state_mode)
-   bias_idx = list(layout.bias_gyro_idx) + list(layout.bias_accel_idx)
-   bias_at_dropout = result.filtered_means[dropout_start, bias_idx]
+   velocity = result.filtered_means[dropout_start, list(layout.vel_idx)]
+   gyro_bias = result.filtered_means[dropout_start, list(layout.bias_gyro_idx)]
    ```
 
 #### Solutions
@@ -509,7 +508,7 @@ smoothed = rts_smoother(
 
 #### Root Cause
 
-IMU noise accumulates during stationary periods → small velocity estimates → position drift.
+LED noise gives a small wrong velocity, which moves the estimate until the next frames correct it. With `enable_experimental_accel_translation`, accelerometer errors add to it.
 
 #### Diagnostic Steps
 
@@ -877,7 +876,7 @@ uv run pytest tests/integration/test_target_session.py -v
 
 **Expected results from the integration suite:**
 - Position RMSE ≤ 2 cm ✓
-- Velocity RMSE ≤ 10 cm/s ✓
+- Velocity RMSE ≤ 10 cm/s ✓ (with `enable_experimental_accel_translation=True`)
 - Heading RMSE ≤ 7° ✓
 
 The throughput / latency floors are checked by a separate benchmark

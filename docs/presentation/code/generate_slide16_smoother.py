@@ -65,7 +65,7 @@ def generate_slide16():
     # Run EKF
     ekf_config = EKFConfig(
         state_mode="2d_cam_3d_imu",
-        enable_experimental_accel_translation=True,  # The simulated head never tilts
+        enable_experimental_accel_translation=True,  # The simulated tilt never changes
     )
     ekf_result = extended_kalman_filter(
         ekf_config,

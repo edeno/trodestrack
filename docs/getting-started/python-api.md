@@ -30,7 +30,7 @@ sim = {
     # IMU measurements. Channel count depends on the configured state mode:
     #   (M, 3) [omega_z, f_x, f_y]                    — non-quaternion layouts
     #                                                    (e.g. "2d_full").
-    #   (M, 4) [omega_z, f_x, f_y, f_z]               — "2d_cam_3d_imu" with 3D velocity.
+    #   (M, 4) [omega_z, f_x, f_y, f_z]               — "2d_cam_3d_imu".
     #   (M, 6) [omega_x, omega_y, omega_z, f_x, f_y, f_z] — the EKF default
     #                                                       "2d_cam_6dof_imu_orientation"
     #                                                       and "3d_cam_6dof_imu".
@@ -122,7 +122,7 @@ cfg = EKFConfig(
     measurement_noise_heading=0.05**2,   # rad^2 (~3 deg)
 
     # Dynamics
-    damping_coeff=0.2,                   # 1/s (decay of velocity without the LEDs)
+    damping_coeff=0.2,                   # 1/s (no effect in this mode)
 
     # Robustness features
     use_mahalanobis_gating=True,         # Reject outliers (3σ)

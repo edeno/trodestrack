@@ -173,7 +173,7 @@ sim = simulate_rat_imu(config, seed=42)  # seed is an arg of simulate_rat_imu
 ```python
 from trodestrack.models.ekf import extended_kalman_filter, EKFConfig
 
-# The simulators model a level 3-channel IMU, which "2d_full" is made for.
+# The simulators give 3 IMU channels, which "2d_full" takes.
 # For a real 6-axis IMU on the head, keep the default mode.
 cfg = EKFConfig(state_mode="2d_full")
 result = extended_kalman_filter(

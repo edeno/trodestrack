@@ -48,7 +48,7 @@ def generate_slide21():
     # ``2d_cam_6dof_imu_orientation``, has a quaternion instead of a heading.
     ekf_config = EKFConfig(
         state_mode="2d_full",
-        enable_experimental_accel_translation=True,  # The simulated head never tilts
+        enable_experimental_accel_translation=True,  # The simulated tilt never changes
     )
     result = extended_kalman_filter(
         ekf_config,

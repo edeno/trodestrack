@@ -1,5 +1,7 @@
 # Arthur Session Benchmark Results
 
+> **Made on 2025-10-12**, when `2d_cam_3d_imu` moved the animal by the accelerometer. It no longer does by default, so a rerun gives different results.
+
 ## Overview
 
 This directory contains benchmark comparisons between two EKF tracking modes on the Arthur session (real rat data, 25.3 minutes):

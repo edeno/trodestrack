@@ -515,7 +515,7 @@ def build_section_1_problem(builder):
             "Right: TrodesTrack sensor fusion",
         ],
         image_path=None,  # Video will be added manually
-        notes="This video shows a 10-second session with a 1-second camera dropout (t = 2.5–3.5 s). Left: vision-only tracking extrapolates position and drifts. Right: TrodesTrack uses IMU pre-integration to maintain accuracy. Notice uncertainty grows during dropout (ellipses expand) and shrinks when camera returns. This is the core value proposition!",
+        notes="This video shows a 10-second session with a 1-second camera dropout (t = 2.5–3.5 s). Left: vision-only tracking extrapolates position and drifts. Right: TrodesTrack uses IMU pre-integration to maintain accuracy (enable_experimental_accel_translation, off by default because real heads tilt). Notice uncertainty grows during dropout (ellipses expand) and shrinks when camera returns. This is the core value proposition!",
     )
     # Note: Videos need to be added manually to PowerPoint after generation
 

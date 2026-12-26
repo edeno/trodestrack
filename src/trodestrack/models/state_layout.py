@@ -239,20 +239,21 @@ LAYOUT_2D_CAM_3D_IMU = StateLayout(
     bias_gyro_idx=(6,),  # b_gz
     bias_accel_idx=(7, 8, 9),  # b_ax, b_ay, b_az
 )
-"""2D camera with 3D accelerometer (detect vertical motion).
+"""2D camera with 3D accelerometer.
 
 State: [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]
 
 - Position: (x, y) from overhead camera (no z)
-- Velocity: (vx, vy, vz) from 3D accel
+- Velocity: (vx, vy, vz)
 - Heading: θ in radians (2D rotation)
 - Gyro bias: b_gz (only yaw rate)
 - Accel bias: (b_ax, b_ay, b_az) for 3D accel
 
-Used for: Overhead camera with a roughly level 3D accelerometer
+Used for: the UKF, which cannot run quaternion layouts
 
-Note: vz and b_az are weakly observable (no position measurement for z), so vz is
-not accurate enough to detect rearing
+Note: vz and the accelerometer biases stay at their starting values unless
+``enable_experimental_accel_translation`` is on. Even then vz is not accurate enough to
+detect rearing, because the camera does not measure z
 """
 
 

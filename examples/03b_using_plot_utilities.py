@@ -149,7 +149,7 @@ def main() -> None:
     # for the simulator's 5D X_truth array.
     ekf_config = EKFConfig(
         state_mode="2d_full",
-        enable_experimental_accel_translation=True,  # The simulated head never tilts
+        enable_experimental_accel_translation=True,  # The simulated tilt never changes
         # Process noise spectral densities (tuned for good performance)
         process_noise_pos=2e-3,  # m^2/s^3
         process_noise_vel=1e-1,  # (m/s)^2/s

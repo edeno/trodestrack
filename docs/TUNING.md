@@ -233,8 +233,9 @@ as `imu_gravity_body`.
 
 ### Velocity Damping
 
-Slows the animal down while the LEDs are hidden, so that a wrong velocity does not carry
-it away. It applies in `2d_full` and `2d_cam_3d_imu`, and in the 6-DOF modes only with
+Slows the estimated velocity, so that a wrong velocity does not carry the animal away
+while the LEDs are hidden. Large values also make the track lag while they are visible.
+It applies in `2d_full` and `2d_cam_3d_imu`, and in the 6-DOF modes only with
 `enable_experimental_accel_translation`.
 
 ```python
@@ -472,8 +473,8 @@ Config runs save them in `filter_outputs.npz`.
 - With `use_heading_measurement=False`, the EKF cannot recover while its heading is
   nearly reversed, and swapped labels cost the whole frame. Keep the heading
   measurement on.
-- `2d_full` and `2d_cam_3d_imu` take the gravity of a tilted head for acceleration.
-  While the LEDs are hidden or skipped, the estimate can drift by meters in seconds,
+- With `enable_experimental_accel_translation`, `2d_full` and `2d_cam_3d_imu` take the
+  gravity of a tilted head for acceleration. While the LEDs are hidden or skipped, the estimate can drift by meters in seconds,
   and the check then rejects good frames until the estimate has caught up.
 - The check is on by default, except in `vision_only` config runs. For
   SpikeGadgets/Trodes config runs, `outputs.run_safety_checks` may refuse a run that
@@ -608,7 +609,7 @@ cfg = EKFConfig(
     imu_gravity_body=(0.0, 0.0, 9.81),     # World-frame gravity vector (m/s²)
 
     # --- Dynamics ---
-    damping_coeff=0.2,                     # Decay of accelerometer-driven velocity (1/s)
+    damping_coeff=0.2,                     # Velocity decay (1/s); no effect in this mode
     led_distance=0.04,                     # LED spacing (m); set to None to auto-detect
 
     # --- Mahalanobis Gating ---
@@ -629,7 +630,7 @@ cfg = EKFConfig(
     reduce_imu_noise_during_blackout=True, # Tighten IMU noise during dropout
     blackout_imu_noise_scale=0.3,          # IMU-noise scale during dropout
 
-    # --- Accelerometer for position; only for a sensor that stays level ---
+    # --- Move the animal by the accelerometer; leave off for a sensor on the head ---
     enable_experimental_accel_translation=False,
 
     # --- 6-DOF Orientation (used only by quaternion layouts) ---

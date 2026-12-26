@@ -129,6 +129,20 @@ Indices:
 the animal; the accelerometer moves it only with
 `enable_experimental_accel_translation=True`, which needs a sensor that stays level.
 
+**Sensor tilt:** This mode and `2d_cam_3d_imu` use only the gyro axis that points up. A
+sensor tilted by 30° misses 13% of every turn, and in simulation the heading was then off
+by about 20° while the LEDs were hidden. SpikeGadgets/Trodes sessions loaded from YAML are
+refused above 15° (`imu.calibration_max_tilt_deg`), with the `imu.sensor_to_body_rotation`
+to set.
+
+Nothing checks the tilt of arrays passed to the filters in Python, of prepared-array
+sessions, or with `imu.mode: 2d` or `imu.run_calibration: false`. For those, check the
+sensor's tilt yourself, or use `"2d_cam_6dof_imu_orientation"`, which measures it. The UKF
+runs only the modes with one gyro axis.
+
+`"imu_only"` is the same layout for runs without a camera. It needs
+`enable_experimental_accel_translation=True`, because nothing else moves the animal then.
+
 ### `"vision_only"` (5D)
 
 Camera-only tracking without bias estimation.

@@ -396,16 +396,14 @@ result = extended_kalman_filter(
 The 10D state vector contains:
 
 - `[0:2]` - Position: x, y (meters)
-- `[2:5]` - Velocity: vx, vy, vz (m/s) - **includes vertical velocity!**
+- `[2:5]` - Velocity: vx, vy, vz (m/s) - vz stays at zero by default
 - `[5]` - Heading: θ (radians)
 - `[6]` - Gyro bias: b_gz (rad/s)
-- `[7:10]` - Accel bias: b_ax, b_ay, b_az (m/s²) - **includes vertical accel bias!**
+- `[7:10]` - Accel bias: b_ax, b_ay, b_az (m/s²) - stay at zero by default
 
 ### Key Features
 
-- **Gravity compensation**: Uses all 3 accel axes for better bias estimation
-- **Vertical motion detection**: vz state can detect rearing, jumping, etc.
-- **Improved robustness**: Better handling of headstage tilt and orientation changes
+- **Accelerometer**: moves the animal only with `enable_experimental_accel_translation=True`, which needs a sensor that stays level
 - **Backward compatible**: Set `imu_mode="2d"` for legacy behavior
 
 See `benchmark_3d_imu_vs_vision_only.py` for performance comparison and `visualize_filter_overlay.py` to visualize filter behavior with 3D IMU data.

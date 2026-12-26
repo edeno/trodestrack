@@ -729,7 +729,7 @@ def main() -> None:
     # constructed below) matches the filter state dim.
     ekf_config = EKFConfig(
         state_mode="2d_full",
-        enable_experimental_accel_translation=True,  # The simulated head never tilts
+        enable_experimental_accel_translation=True,  # The simulated tilt never changes
         # Process noise spectral densities (Q matrix continuous-time variances)
         # Tuned to balance accuracy and well-calibrated uncertainty (NEES ≈ 8)
         process_noise_pos=2e-3,  # m^2/s^3 - accounts for unmodeled dynamics
