@@ -615,12 +615,6 @@ def run_imu_calibration_diagnostics(
     and the accelerometer fits search up to 0.5 s.
     """
 
-    if candidate_lags_s is None:
-        yaw_lags_s = np.linspace(-5.0, 5.0, 1001)
-        candidate_lags_s = np.linspace(-0.5, 0.5, 101)
-    else:
-        yaw_lags_s = candidate_lags_s
-
     stationary = estimate_stationary_mask(
         t_imu,
         gyro_z,
@@ -650,14 +644,27 @@ def run_imu_calibration_diagnostics(
     )
     heading_rate = finite_difference(t_cam, heading)
     valid_heading = valid_leds & np.isfinite(heading_rate)
-    yaw_fit = lagged_linear_fit(
-        t_imu,
-        np.asarray(gyro_z, dtype=float) - gyro_bias,
-        t_cam,
-        heading_rate,
-        yaw_lags_s,
-        valid_target=valid_heading,
-    )
+
+    def fit_yaw_rate(lags_s: NDArray[np.floating]) -> LagFit:
+        return lagged_linear_fit(
+            t_imu,
+            np.asarray(gyro_z, dtype=float) - gyro_bias,
+            t_cam,
+            heading_rate,
+            lags_s,
+            valid_target=valid_heading,
+        )
+
+    if candidate_lags_s is None:
+        # The turn rate is smoothed over about 0.1 s, so steps of 0.05 s are enough
+        # to find the best lag, which the full grid around it then refines.
+        yaw_lags_s = np.linspace(-5.0, 5.0, 1001)
+        coarse_fit = fit_yaw_rate(yaw_lags_s[::5])
+        yaw_lags_s = yaw_lags_s[np.abs(yaw_lags_s - coarse_fit.lag_s) < 0.045]
+        candidate_lags_s = np.linspace(-0.5, 0.5, 101)
+    else:
+        yaw_lags_s = candidate_lags_s
+    yaw_fit = fit_yaw_rate(yaw_lags_s)
 
     camera_accel = camera_body_acceleration(
         t_cam,
