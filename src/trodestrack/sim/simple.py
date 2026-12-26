@@ -504,9 +504,10 @@ def simulate_circular(
 ) -> SimOut:
     """Simulate circular motion with constant angular velocity.
 
-    Ground truth follows x(t)=x_c+r cos(ωt), y(t)=y_c+r sin(ωt), heading θ(t)=ωt+π/2
-    (tangent). IMU measures specific force f=a−g; with level mounting, f is the
-    centripetal acceleration rotated to body frame (gravity along Z).
+    Ground truth follows x(t)=x_c+r cos(ωt), y(t)=y_c+r sin(ωt). The animal faces
+    where it is going: heading θ(t)=ωt+π/2, or ωt−π/2 if ω is negative. IMU measures
+    specific force f=a−g; with level mounting, f is the centripetal acceleration
+    rotated to body frame (gravity along Z).
 
     Parameters
     ----------
@@ -517,7 +518,7 @@ def simulate_circular(
     radius : float, default 0.3
         Circle radius (m).
     angular_velocity : float, default 1.0
-        Angular velocity ω (rad/s).
+        Angular velocity ω (rad/s). Negative values move clockwise.
     seed : int, default 0
         Random seed.
 
@@ -538,7 +539,7 @@ def simulate_circular(
     center = _validate_xy_array(center, "center")
     radius = _validate_finite_scalar(radius, "radius")
     angular_velocity = _validate_finite_scalar(angular_velocity, "angular_velocity")
-    # Heading is computed as ``angle + π/2`` (tangent direction)
+    # Heading is computed as ``angle ± π/2`` (tangent direction)
     # independent of the sign of ``radius``, while position and
     # velocity scale linearly with ``radius``. A negative radius
     # therefore breaks the documented "heading tangent to motion"
@@ -548,7 +549,7 @@ def simulate_circular(
     if radius <= 0:
         raise ValueError(
             f"radius must be strictly positive (heading is computed as "
-            f"angle + π/2 and is sign-blind to radius); got {radius}."
+            f"angle ± π/2 and is sign-blind to radius); got {radius}."
         )
 
     rng = np.random.default_rng(seed)
@@ -575,8 +576,9 @@ def simulate_circular(
     vx = -radius * omega * np.sin(angle)
     vy = radius * omega * np.cos(angle)
 
-    # Heading (tangent direction = angle + π/2)
-    heading = angle + np.pi / 2
+    # Heading (tangent direction, facing where the animal is going)
+    angle_to_heading = np.pi / 2 if omega >= 0 else -np.pi / 2
+    heading = angle + angle_to_heading
     heading = np.arctan2(np.sin(heading), np.cos(heading))  # Wrap to [-π, π]
 
     X_truth = np.column_stack([x, y, vx, vy, heading])
@@ -633,7 +635,7 @@ def simulate_circular(
 
     # Generate actual LED positions: LED1 = back, LED2 = front
     # Heading is tangent to circle (perpendicular to radius)
-    heading_cam = angle_cam + np.pi / 2
+    heading_cam = angle_cam + angle_to_heading
     dx = 0.5 * LED_DISTANCE_M * np.cos(heading_cam)
     dy = 0.5 * LED_DISTANCE_M * np.sin(heading_cam)
 

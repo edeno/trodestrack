@@ -324,11 +324,11 @@ def test_circular_velocity_tangent(config):
     assert np.allclose(dot_product, 0.0, atol=1e-10)
 
 
-def test_circular_heading_tangent(config):
-    """Test that heading points tangent to circle."""
+@pytest.mark.parametrize("omega", [1.0, -1.0], ids=["counterclockwise", "clockwise"])
+def test_circular_heading_tangent(config, omega):
+    """The animal faces where it is going, in the truth and in the LEDs."""
     center = np.array([0.5, 0.5])
     radius = 0.3
-    omega = 1.0
 
     sim = simulate_circular(
         config, center=center, radius=radius, angular_velocity=omega, seed=42
@@ -347,6 +347,12 @@ def test_circular_heading_tangent(config):
         np.sin(heading - expected_heading), np.cos(heading - expected_heading)
     )
     assert np.allclose(diff, 0.0, atol=1e-10)
+
+    # LED1 is at the back and LED2 at the front.
+    front = sim["led2_truth_cam"] - sim["led1_truth_cam"]
+    angle = omega * sim["t_cam_exp"]
+    velocity = omega * np.column_stack([-np.sin(angle), np.cos(angle)])
+    np.testing.assert_allclose(front, 0.04 * velocity, atol=1e-10)
 
 
 def test_circular_gyro_measures_omega(config):
