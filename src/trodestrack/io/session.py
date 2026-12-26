@@ -422,7 +422,9 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
         led_distance=led_distance,
         diagnostics=diagnostics,
         config=config,
-        gyro_z_for_led_identity=None if U_full is None else U_full[:, 2],
+        gyro_z_for_led_identity=(
+            None if U_full is None else _gyro_z_for_led_identity(U_full)
+        ),
         U_imu_for_calibration=U_full,
         time_origin_s=t_start,
     )

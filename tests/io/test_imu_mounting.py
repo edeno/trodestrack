@@ -459,6 +459,20 @@ def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
     assert suggested == pytest.approx(0.0153, rel=0.05)
 
 
+@pytest.mark.parametrize("mode", ["2d", "3d"])
+def test_led_identity_gets_the_yaw_rate(tmp_path: Path, mode: str) -> None:
+    recording = _recording()
+    config = _write_session(
+        tmp_path, recording, np.eye(3), imu={"mode": mode}, state_mode="2d_full"
+    )
+
+    session = load_session(config)
+
+    np.testing.assert_allclose(
+        session.gyro_z_for_led_identity, recording.gyro_body[:, 2], atol=2e-3
+    )
+
+
 @pytest.mark.parametrize("headstage_scale", [0.070, 0.0153])
 @pytest.mark.parametrize(
     "imu",
