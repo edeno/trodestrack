@@ -422,10 +422,13 @@ def _build_qa_inputs_from_run(
         )
     n_cam, n_state = means.shape
     if n_state != state_layout.n:
+        fitting = [m for m, layout in LAYOUT_REGISTRY.items() if layout.n == n_state]
         raise ValueError(
             f"{means_path.name} has state dimension {n_state}, but layout "
-            f"{state_layout.n}D was selected. Pass a matching --state-mode "
-            "or correct metadata.txt."
+            f"{state_layout.n}D was expected. Set the mode of this run in "
+            f"{run_dir / 'metadata.txt'} with a line 'State mode: <mode>'. "
+            f"Modes with {n_state} states: {', '.join(fitting) or 'none'}. "
+            f"Without that line, {_DEFAULT_STATE_MODE} is assumed."
         )
 
     flat_covs = np.loadtxt(cov_path)

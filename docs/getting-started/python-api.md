@@ -483,16 +483,12 @@ TrodesTrack raises informative errors:
 
 ```python
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
-from trodestrack.models.state_layout import get_layout
 
-# EKFConfig itself does not validate state_mode at construction time;
-# the lookup happens inside get_layout(...) (and inside the filter call
-# path), which raises KeyError for unknown modes.
-cfg = EKFConfig(state_mode="invalid")  # no error here
+# An unknown state_mode fails when the config is created.
 try:
-    layout = get_layout(cfg.state_mode)
-except KeyError as e:
-    print(f"Error: {e}")  # "'invalid' is not a registered state_mode"
+    cfg = EKFConfig(state_mode="invalid")
+except ValueError as e:
+    print(f"Error: {e}")  # lists the valid modes
 
 # Data shape mismatch. extended_kalman_filter takes positional arrays
 # (ekf_config, t_imu, U_imu, t_cam, Z_cam_led1, Z_cam_led2, mask_cam, ...)
@@ -501,7 +497,7 @@ except KeyError as e:
 # positional args raises TypeError before the shape check runs.
 try:
     cfg = EKFConfig(state_mode="2d_full")
-    bad_U_imu = np.zeros((100, 7))  # 7 channels is not a valid layout
+    bad_U_imu = np.zeros((len(sim["t_imu"]), 7))  # 7 channels is not a valid layout
     result = extended_kalman_filter(
         cfg,
         sim["t_imu"], bad_U_imu, sim["t_cam_exp"],

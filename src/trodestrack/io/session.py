@@ -86,7 +86,6 @@ class PreparedSession:
     led_distance: float | None
     diagnostics: dict[str, object]
     config: SessionConfig
-    gyro_z_for_led_identity: np.ndarray | None = None
     U_imu_for_calibration: np.ndarray | None = None
     events: EventChannel | None = None
     # Input-file time subtracted from ``t_imu`` and ``t_cam``, before the configured
@@ -335,7 +334,6 @@ def _load_prepared_arrays(config: SessionConfig) -> PreparedSession:
         led_distance=led_distance,
         diagnostics={"loader": {"format": "prepared_arrays"}},
         config=config,
-        gyro_z_for_led_identity=_gyro_z_for_led_identity(U_arr),
     )
 
 
@@ -422,7 +420,6 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
         led_distance=led_distance,
         diagnostics=diagnostics,
         config=config,
-        gyro_z_for_led_identity=None if U_full is None else U_full[:, 2],
         U_imu_for_calibration=U_full,
         time_origin_s=t_start,
     )
@@ -433,9 +430,10 @@ def _apply_led_identity_correction(session: PreparedSession) -> PreparedSession:
     if config.led_identity.mode != "auto":
         return session
 
-    gyro_z = session.gyro_z_for_led_identity
-    if gyro_z is None and session.U_imu.ndim == 2 and session.U_imu.shape[1] >= 3:
-        gyro_z = session.U_imu[:, 0]
+    # The filter's own input holds zeros if the state mode does not use the IMU
+    U_imu = session.U_imu_for_calibration
+    if U_imu is None:
+        U_imu = session.U_imu
     corrected = resolve_led_identity(
         session.t_cam,
         session.Z_cam_led1,
@@ -444,7 +442,7 @@ def _apply_led_identity_correction(session: PreparedSession) -> PreparedSession:
         led_distance=session.led_distance,
         config=config.led_identity,
         t_imu=session.t_imu,
-        gyro_z=gyro_z,
+        gyro_z=_gyro_z_for_led_identity(U_imu),
     )
 
     # When the identity correction swaps LED1 and LED2, the per-LED

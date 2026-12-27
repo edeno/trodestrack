@@ -459,6 +459,36 @@ def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
     assert suggested == pytest.approx(0.0153, rel=0.05)
 
 
+@pytest.mark.parametrize("mode", ["2d", "3d"])
+def test_gyro_undoes_label_swaps_after_hidden_leds(tmp_path: Path, mode: str) -> None:
+    """The animal turns while the LEDs are hidden, so only the gyro shows a swap."""
+    recording = _recording(duration_s=60.0)
+    visible = recording.t_cam % 5.0 >= 0.5
+    swapped = (recording.t_cam // 5.0) % 2 == 1
+    led1 = np.where(swapped[:, None], recording.led2, recording.led1)
+    led2 = np.where(swapped[:, None], recording.led1, recording.led2)
+    sensor_to_body = MOUNTINGS["on_its_side"]
+    config = _write_session(
+        tmp_path,
+        recording._replace(led1=led1, led2=led2),
+        sensor_to_body,
+        led_visible=visible,
+        imu={
+            "mode": mode,
+            "run_calibration": False,
+            "sensor_to_body_rotation": sensor_to_body.tolist(),
+        },
+        led_identity={"mode": "auto", "gyro_weight": 5.0},
+        state_mode="2d_full",
+    )
+
+    session = load_session(config)
+
+    np.testing.assert_allclose(
+        np.asarray(session.Z_cam_led1)[visible], recording.led1[visible], atol=1e-6
+    )
+
+
 @pytest.mark.parametrize("headstage_scale", [0.070, 0.0153])
 @pytest.mark.parametrize(
     "imu",

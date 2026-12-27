@@ -734,6 +734,16 @@ def _build_smooth_output_dir(
     return run_dir, gt_pos_path, gt_head_path
 
 
+def test_report_from_run_without_metadata_names_the_modes_that_fit(
+    tmp_path: Path,
+) -> None:
+    run_dir, *truth = _build_smooth_output_dir(tmp_path, state_mode="2d_full")
+    (run_dir / "metadata.txt").unlink()
+
+    with pytest.raises(ValueError, match=r"'State mode: <mode>'.* 2d_full"):
+        _build_qa_inputs_from_run(run_dir, *truth)
+
+
 def test_report_from_run_reads_the_heading_from_a_quaternion(tmp_path: Path) -> None:
     """The same track must give the same report inputs in either kind of layout."""
     inputs = []
