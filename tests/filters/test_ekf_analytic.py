@@ -157,7 +157,7 @@ def test_ekf_stationary_rejects_imu_drift(sim_config, ekf_config):
 
     # Run EKF
     result = extended_kalman_filter(
-        ekf_config=ekf_config,
+        ekf_config=replace(ekf_config, enable_experimental_accel_translation=True),
         t_imu=sim["t_imu"],
         U_imu=sim["U_imu"],
         t_cam=sim["t_cam_exp"],
@@ -629,7 +629,7 @@ def test_ekf_long_dropout_drift(ekf_config):
 
     # Run EKF
     result = extended_kalman_filter(
-        ekf_config=ekf_config,
+        ekf_config=replace(ekf_config, enable_experimental_accel_translation=True),
         t_imu=sim["t_imu"],
         U_imu=sim["U_imu"],
         t_cam=t_cam,

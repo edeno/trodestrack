@@ -307,6 +307,8 @@ def assemble_Q(
         )
         Qu = Qu * jnp.where(has_vision, jnp.asarray(1.0, dtype=dtype), scale)
 
+    uses_accel = getattr(config, "enable_experimental_accel_translation", False)
+
     # Build G matrix using layout information
     if G_override is not None:
         Q = Q_rate + G_override @ Qu @ G_override.T
@@ -315,23 +317,28 @@ def assemble_Q(
             # Use layout to build dimension-agnostic G matrix
             # For 2D heading, use scalar heading_idx; for 3D, skip IMU mapping for now
             if layout.has_heading_2d:
-                pos_pair = (layout.pos_idx[0], layout.pos_idx[1])
-                # Use full velocity tuple (2D or 3D depending on layout)
-                vel_tuple = cast(
-                    tuple[int, int] | tuple[int, int, int], tuple(layout.vel_idx)
-                )
                 theta_idx = get_heading_index(layout)
-                G = build_G_matrix_generic(
-                    n,
-                    jnp.asarray(theta, dtype=dtype),
-                    jnp.asarray(dt, dtype=dtype),
-                    pos_idx=pos_pair,
-                    vel_idx=vel_tuple,
-                    theta_idx=theta_idx,
-                    n_accel=n_accel,
-                    dtype=dtype,
-                )
-                Q = Q_rate + G @ Qu @ G.T
+                if uses_accel:
+                    pos_pair = (layout.pos_idx[0], layout.pos_idx[1])
+                    # Use full velocity tuple (2D or 3D depending on layout)
+                    vel_tuple = cast(
+                        tuple[int, int] | tuple[int, int, int], tuple(layout.vel_idx)
+                    )
+                    G = build_G_matrix_generic(
+                        n,
+                        jnp.asarray(theta, dtype=dtype),
+                        jnp.asarray(dt, dtype=dtype),
+                        pos_idx=pos_pair,
+                        vel_idx=vel_tuple,
+                        theta_idx=theta_idx,
+                        n_accel=n_accel,
+                        dtype=dtype,
+                    )
+                    Q = Q_rate + G @ Qu @ G.T
+                else:
+                    # Only the gyro acts, and only on the heading
+                    dt_arr = jnp.asarray(dt, dtype=dtype)
+                    Q = Q_rate.at[theta_idx, theta_idx].add(dt_arr**2 * Qu[0, 0])
             elif layout.has_quaternion_orientation:
                 G = jnp.zeros((n, n_gyro + n_accel), dtype=dtype)
                 quat_idx = jnp.array(layout.heading_idx, dtype=jnp.int32)
@@ -342,7 +349,7 @@ def assemble_Q(
                 ).astype(dtype)
                 G = G.at[quat_idx, :n_gyro].set(body_rotation_to_quaternion(quat) * dt)
 
-                if getattr(config, "enable_experimental_accel_translation", False):
+                if uses_accel:
                     accel_col = n_gyro
                     dt_arr = jnp.asarray(dt, dtype=dtype)
                     half_dt2 = 0.5 * dt_arr**2

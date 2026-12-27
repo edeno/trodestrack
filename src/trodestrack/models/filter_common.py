@@ -87,10 +87,9 @@ class FilterCoreConfig:
         mounting with gravity on +z.
 
     damping_coeff : float
-        Decay rate of the velocity (1/s) where the accelerometer drives it. The
-        accelerometer already measures braking, so this models no friction; it keeps
-        small accelerometer errors from adding up while LEDs are hidden. Modes that
-        do not use the accelerometer for translation ignore it.
+        Decay rate of the velocity (1/s), so that a wrong velocity does not carry the
+        animal away while the LEDs are hidden. ``vision_only`` ignores it, and
+        quaternion modes use it only with ``enable_experimental_accel_translation``.
     led_distance : float | None
         Nominal LED spacing (m). If None, spacing is estimated from data.
 
@@ -126,8 +125,10 @@ class FilterCoreConfig:
     blackout_imu_noise_scale : float
         Scale applied to IMU noise during blackout when enabled.
     enable_experimental_accel_translation : bool
-        If True, allow quaternion-orientation modes to integrate
-        accelerometer samples into velocity. Default is False.
+        If True, integrate accelerometer samples into velocity. Default is False:
+        the head tilts, and a small error in its tilt turns gravity into a large
+        acceleration. ``2d_full`` and ``2d_cam_3d_imu`` do not know the tilt at
+        all, so with them it only works for a sensor that stays level.
     use_gravity_orientation_update : bool
         If True, quaternion-orientation EKF modes use a gated accelerometer
         gravity-direction pseudo-measurement to constrain roll/pitch.
@@ -279,6 +280,16 @@ class FilterCoreConfig:
                 "ZUPT requires IMU stationarity detection. Set enable_zupt=False "
                 "explicitly when using vision_only, or use a state mode that "
                 "consumes IMU data."
+            )
+
+        if (
+            self.state_mode == "imu_only"
+            and not self.enable_experimental_accel_translation
+        ):
+            raise ValueError(
+                "state_mode='imu_only' needs "
+                "enable_experimental_accel_translation=True: without a camera, only "
+                "the accelerometer can move the animal."
             )
 
         if self.use_mahalanobis_gating:
@@ -1461,9 +1472,8 @@ def dynamics_function(
         parameter keeps its legacy name for API compatibility. Defaults to
         ``[0, 0, 9.81]`` for level mounting.
     enable_experimental_accel_translation : bool, default False
-        For quaternion orientation layouts, whether to integrate accelerometer
-        samples into x/y velocity. Default False keeps position dynamics
-        camera/constant-velocity driven.
+        Whether to integrate accelerometer samples into velocity. If not, the
+        acceleration terms below are zero, and quaternion layouts skip the damping too.
     has_imu : bool or jnp.ndarray, default True
         Whether ``imu`` describes this step; see ``ImuSteps.has_imu``. If not, the
         state neither turns nor accelerates, whatever its biases.
@@ -1562,6 +1572,10 @@ def dynamics_function(
     h_idx = get_heading_index(layout)
     theta = state[h_idx]
     theta_next = theta + imu[0] * dt
+
+    if not enable_experimental_accel_translation:
+        imu = imu.at[1:].set(0.0)
+        gravity_world_vec = jnp.zeros(3)
 
     if imu_is_3d and has_3d_velocity:
         # 3D IMU mode: [ω_z, fx, fy, fz]

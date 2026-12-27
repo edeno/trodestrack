@@ -187,7 +187,10 @@ def generate_slide08():
     mask_cam[dropout_mask] = False
 
     # Run EKF with sensor fusion
-    ekf_config = EKFConfig(state_mode="2d_cam_3d_imu")
+    ekf_config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
+        enable_experimental_accel_translation=True,  # The simulated tilt never changes
+    )
 
     result = extended_kalman_filter(
         ekf_config,

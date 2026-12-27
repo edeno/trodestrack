@@ -433,3 +433,12 @@ def test_filter_core_config_rejects_unknown_state_mode():
 
     with pytest.raises(ValueError, match="must be one of"):
         FilterCoreConfig(state_mode="typo")  # type: ignore[arg-type]
+
+
+def test_imu_only_needs_the_accelerometer() -> None:
+    """Without a camera, nothing else moves the animal."""
+    from trodestrack.models.filter_common import FilterCoreConfig
+
+    with pytest.raises(ValueError, match="enable_experimental_accel_translation=True"):
+        FilterCoreConfig(state_mode="imu_only")
+    FilterCoreConfig(state_mode="imu_only", enable_experimental_accel_translation=True)

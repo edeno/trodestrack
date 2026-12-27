@@ -27,10 +27,9 @@ Vision-only tracking suffers from:
 - No dynamics model (just constant-velocity assumption)
 
 IMU integration provides:
-- High-rate velocity information (100 Hz vs 30 Hz camera)
-- Accelerometer smooths velocity estimates
 - Gyroscope provides heading rate (reduces LED swap ambiguity)
-- Gravity compensation with 3D accel (new in M5!)
+- The accelerometer does not move the animal unless
+  ``enable_experimental_accel_translation`` is on
 
 EXPECTED OUTCOMES:
 ------------------
@@ -42,10 +41,8 @@ Vision-only:
 
 3D IMU + Vision:
 - Position RMSE: Good (camera dominates)
-- Velocity RMSE: Better (IMU smooths)
 - Trajectory: Smooth
 - NEES: Consistent (10D state)
-- NEW: Vertical velocity vz captures rearing events
 
 Usage:
     cd data/
@@ -169,7 +166,7 @@ def run_3d_imu_mode(data, verbose=True):
         print("  State layout: LAYOUT_2D_CAM_3D_IMU (10D)")
         print("  State: [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]")
         print("  IMU: ENABLED (6 axes)")
-        print("  Dynamics: IMU-driven with gravity compensation")
+        print("  Dynamics: gyro-driven heading, damped velocity")
 
     config = EKFConfig(
         state_mode="2d_cam_3d_imu",  # 10D state with 3D IMU

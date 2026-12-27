@@ -903,8 +903,8 @@ def unscented_kalman_filter(
 
         - ``K = 3``: ``[ω_z, f_x, f_y]`` for ``vision_only``, ``2d_full``,
           and ``2d_cam_3d_imu`` (degenerate, vz idle).
-        - ``K = 4``: ``[ω_z, f_x, f_y, f_z]`` for ``2d_cam_3d_imu`` with
-          3D vertical velocity active.
+        - ``K = 4``: ``[ω_z, f_x, f_y, f_z]`` for ``2d_cam_3d_imu``;
+          ``vz`` moves only with ``enable_experimental_accel_translation``.
 
         The UKF does not accept quaternion-orientation layouts, so the
         6-channel form used by ``2d_cam_6dof_imu_orientation`` /

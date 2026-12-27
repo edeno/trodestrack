@@ -145,9 +145,12 @@ def _position_error(tracked: Tracked, recording: Recording) -> np.ndarray:
     return np.linalg.norm(tracked.position - recording.center, axis=1)
 
 
-def _config(config_class: Any, state_mode: str) -> Any:
+def _config(config_class: Any, state_mode: str, **settings: Any) -> Any:
     return config_class(
-        state_mode=state_mode, led_distance=SPACING, use_mahalanobis_gating=True
+        state_mode=state_mode,
+        led_distance=SPACING,
+        use_mahalanobis_gating=True,
+        **settings,
     )
 
 
@@ -381,7 +384,7 @@ def test_wrong_accelerometer_bias_does_not_carry_the_estimate_away(
     hidden = (recording.t_cam > 1.0) & (recording.t_cam < 1.2)
 
     result = run_filter(
-        _config(config_class, "2d_full"),
+        _config(config_class, "2d_full", enable_experimental_accel_translation=True),
         recording.t_imu,
         np.zeros((recording.t_imu.size, 3)),
         recording.t_cam,
@@ -482,7 +485,7 @@ def test_heading_is_corrected_although_one_led_flickers(
 def test_gravity_of_a_tilted_head_does_not_carry_the_estimate_away(
     run_filter, config_class, state_mode: str
 ) -> None:
-    """These modes take the gravity of a tilted head for acceleration."""
+    """With the accelerometer on, these modes take gravity for acceleration."""
 
     recording = _recording()
     layout = get_layout(state_mode)
@@ -496,7 +499,7 @@ def test_gravity_of_a_tilted_head_does_not_carry_the_estimate_away(
     seen = recording.center + np.where(reflected[:, None], [0.0, 1.5], 0.0)
 
     result = run_filter(
-        _config(config_class, state_mode),
+        _config(config_class, state_mode, enable_experimental_accel_translation=True),
         recording.t_imu,
         imu,
         recording.t_cam,

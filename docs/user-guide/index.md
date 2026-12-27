@@ -90,8 +90,9 @@ depends on the configured ``state_mode``:
   In ``"2d_cam_3d_imu"`` this is a degenerate path: ``f_z`` is unobserved
   and ``vz`` stays idle (see `tests/filters/test_imu_shape_validation.py`).
 - **4 channels** ``[ω_z, f_x, f_y, f_z]`` — for the
-  ``"2d_cam_3d_imu"`` layout when you want 3D velocity. Select these
-  columns from your raw 6-axis stream.
+  ``"2d_cam_3d_imu"`` layout. ``vz`` stays at zero unless
+  ``enable_experimental_accel_translation`` is on. Select these columns from
+  your raw 6-axis stream.
 - **6 channels** ``[ω_x, ω_y, ω_z, f_x, f_y, f_z]`` — required for
   quaternion-orientation layouts: ``"2d_cam_6dof_imu_orientation"``, the EKF
   default, and ``"3d_cam_6dof_imu"``.

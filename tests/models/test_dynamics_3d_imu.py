@@ -15,13 +15,22 @@ The 2D camera + 3D IMU mode (LAYOUT_2D_CAM_3D_IMU) estimates:
 
 from __future__ import annotations
 
+from functools import partial
+
+import jax
 import jax.numpy as jnp
+import numpy as np
+import pytest
 
 from trodestrack.models.filter_common import dynamics_function
 from trodestrack.models.state_layout import (
     LAYOUT_2D_CAM_3D_IMU,
     LAYOUT_2D_FULL,
     LAYOUT_VISION_ONLY,
+)
+
+dynamics_with_accelerometer = partial(
+    dynamics_function, enable_experimental_accel_translation=True
 )
 
 # =============================================================================
@@ -42,7 +51,7 @@ def test_dynamics_function_accepts_3d_imu():
     damping = 0.1
 
     # Should not crash
-    next_state = dynamics_function(state, imu_3d, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu_3d, dt, damping, layout)
 
     # Output shape should match input
     assert next_state.shape == state.shape
@@ -72,7 +81,7 @@ def test_dynamics_function_gravity_compensation_at_rest():
     dt = 0.1
     damping = 0.0  # No damping for this test
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # Velocities should remain ~zero (gravity compensated)
     vx_next = next_state[layout.vel_idx[0]]
@@ -109,7 +118,7 @@ def test_dynamics_function_vertical_acceleration():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # After gravity compensation: a_z = 11.81 - 9.81 = 2.0 m/s²
     # Expected vz = 0 + 2.0 * 0.1 = 0.2 m/s
@@ -148,7 +157,7 @@ def test_dynamics_function_body_to_world_rotation():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # After rotation by θ=90°:
     # World frame: [ax_w ≈ 0, ay_w ≈ 1.0, az_w ≈ 0] (after gravity compensation)
@@ -189,7 +198,7 @@ def test_dynamics_function_3d_bias_correction():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # After bias removal: [fx-b_ax, fy-b_ay, fz-b_az] = [1.0, 1.0, 9.81]
     # After gravity compensation: [1.0, 1.0, 0.0]
@@ -230,7 +239,7 @@ def test_dynamics_function_2d_imu_backward_compatibility():
     damping = 0.0
 
     # Should not crash
-    next_state = dynamics_function(state, imu_2d, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu_2d, dt, damping, layout)
 
     # Check output shape
     assert next_state.shape == (8,)
@@ -286,13 +295,8 @@ def test_dynamics_function_2d_calibrated_gravity_world_at_rest():
     gravity_world = jnp.array([-0.34, 0.51, 9.8])
     imu = jnp.array([0.0, gravity_world[0], gravity_world[1]])
 
-    next_state = dynamics_function(
-        state,
-        imu,
-        dt=0.1,
-        damping=0.0,
-        layout=layout,
-        gravity_body=gravity_world,
+    next_state = dynamics_with_accelerometer(
+        state, imu, dt=0.1, damping=0.0, layout=layout, gravity_body=gravity_world
     )
 
     assert jnp.allclose(next_state[layout.vel_idx[0]], 0.0, atol=1e-6)
@@ -308,13 +312,8 @@ def test_dynamics_function_3d_calibrated_gravity_world_at_rest():
     gravity_world = jnp.array([-0.34, 0.51, 9.79])
     imu = jnp.array([0.0, gravity_world[0], gravity_world[1], gravity_world[2]])
 
-    next_state = dynamics_function(
-        state,
-        imu,
-        dt=0.1,
-        damping=0.0,
-        layout=layout,
-        gravity_body=gravity_world,
+    next_state = dynamics_with_accelerometer(
+        state, imu, dt=0.1, damping=0.0, layout=layout, gravity_body=gravity_world
     )
 
     assert jnp.allclose(next_state[layout.vel_idx[0]], 0.0, atol=1e-6)
@@ -342,13 +341,8 @@ def test_dynamics_function_3d_gravity_uses_world_frame_at_nonzero_yaw():
     )
     imu = jnp.concatenate([jnp.array([0.0]), stationary_accel_body])
 
-    next_state = dynamics_function(
-        state,
-        imu,
-        dt=0.1,
-        damping=0.0,
-        layout=layout,
-        gravity_body=gravity_world,
+    next_state = dynamics_with_accelerometer(
+        state, imu, dt=0.1, damping=0.0, layout=layout, gravity_body=gravity_world
     )
 
     assert jnp.allclose(next_state[layout.vel_idx[0]], 0.0, atol=1e-6)
@@ -381,7 +375,7 @@ def test_dynamics_function_handles_large_rotation():
     damping = 0.0
 
     # Should not crash; rotation should handle large angles via cos/sin
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # Verify output is finite (no NaN or Inf)
     assert jnp.all(jnp.isfinite(next_state))
@@ -436,7 +430,7 @@ def test_dynamics_function_position_velocity_coupling():
     dt = 0.1
     damping = 0.0
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # Expected position:
     # x = 0 + 1.0*0.1 + 0.5*0.5*0.1² = 0.1 + 0.0025 = 0.1025
@@ -487,7 +481,7 @@ def test_dynamics_function_no_nans_with_extreme_inputs():
     dt = 0.01  # Small time step
     damping = 0.5
 
-    next_state = dynamics_function(state, imu, dt, damping, layout)
+    next_state = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # Verify no NaNs or Infs
     assert jnp.all(jnp.isfinite(next_state)), (
@@ -505,10 +499,44 @@ def test_dynamics_function_deterministic():
     damping = 0.1
 
     # Run twice
-    result1 = dynamics_function(state, imu, dt, damping, layout)
-    result2 = dynamics_function(state, imu, dt, damping, layout)
+    result1 = dynamics_with_accelerometer(state, imu, dt, damping, layout)
+    result2 = dynamics_with_accelerometer(state, imu, dt, damping, layout)
 
     # Should be bit-for-bit identical (deterministic)
     assert jnp.array_equal(result1, result2), (
         "dynamics_function should be deterministic"
     )
+
+
+@pytest.mark.parametrize("layout", [LAYOUT_2D_FULL, LAYOUT_2D_CAM_3D_IMU])
+def test_dynamics_without_accelerometer_keep_a_damped_velocity(layout) -> None:
+    """The accelerometer, its bias and gravity must not reach the pose."""
+    dt, damping = 0.1, 0.5
+    n_accel = len(layout.bias_accel_idx)
+    state = jnp.zeros(layout.n)
+    state = state.at[jnp.array(layout.vel_idx[:2])].set(jnp.array([0.4, -0.3]))
+    state = state.at[layout.heading_idx].set(0.7)
+    state = state.at[layout.bias_gyro_idx[0]].set(0.2)
+    state = state.at[jnp.array(layout.bias_accel_idx)].set(0.5)
+    imu = jnp.array([1.2, 3.0, -2.0, 9.0])[: 1 + n_accel]
+
+    def step(state: jnp.ndarray) -> jnp.ndarray:
+        return dynamics_function(
+            state, imu, dt, damping, layout, gravity_body=jnp.array([0.3, 0.2, 9.8])
+        )
+
+    after = step(state)
+    velocity = np.array([0.4, -0.3])
+    np.testing.assert_allclose(
+        after[jnp.array(layout.vel_idx[:2])], velocity * (1.0 - damping * dt), rtol=1e-5
+    )
+    np.testing.assert_allclose(
+        after[jnp.array(layout.pos_idx)],
+        velocity * (dt - 0.5 * damping * dt**2),
+        rtol=1e-5,
+    )
+    np.testing.assert_allclose(after[layout.heading_idx], 0.7 + (1.2 - 0.2) * dt)
+
+    jacobian = np.asarray(jax.jacfwd(step)(state))
+    pose = [*layout.pos_idx, *layout.vel_idx, layout.heading_idx]
+    assert not jacobian[np.ix_(pose, layout.bias_accel_idx)].any()

@@ -63,7 +63,10 @@ def generate_slide16():
     pos_truth = sim["X_truth"][cam_indices, :2]
 
     # Run EKF
-    ekf_config = EKFConfig(state_mode="2d_cam_3d_imu")
+    ekf_config = EKFConfig(
+        state_mode="2d_cam_3d_imu",
+        enable_experimental_accel_translation=True,  # The simulated tilt never changes
+    )
     ekf_result = extended_kalman_filter(
         ekf_config,
         sim["t_imu"],

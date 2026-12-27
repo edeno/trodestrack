@@ -1,5 +1,7 @@
 # Benchmark Interpretation: 3D IMU vs Vision-Only
 
+> **Made on 2025-10-12**, when `2d_cam_3d_imu` moved the animal by the accelerometer. It no longer does by default, so a rerun gives different results.
+
 ## Executive Summary
 
 We ran the Extended Kalman Filter on the Arthur session (25.3 minutes, 46K frames) in two modes:

@@ -61,6 +61,7 @@ def test_stationary_bias_unobservable() -> None:
         imu_accel_noise_density=0.05,
         damping_coeff=0.5,
         led_distance=0.04,
+        enable_experimental_accel_translation=True,
     )
 
     # Run EKF
@@ -145,6 +146,7 @@ def test_circular_bias_converges() -> None:
         imu_accel_noise_density=0.005,
         damping_coeff=0.5,
         led_distance=0.04,
+        enable_experimental_accel_translation=True,
     )
 
     # Run EKF
@@ -234,6 +236,7 @@ def test_straight_line_lateral_bias_unobservable() -> None:
         imu_accel_noise_density=0.005,
         damping_coeff=0.5,
         led_distance=0.04,
+        enable_experimental_accel_translation=True,
     )
 
     # Run EKF
