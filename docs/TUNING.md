@@ -436,14 +436,15 @@ cfg = EKFConfig(
 This section is about the 2D EKF and UKF. The experimental 3D EKF accepts or rejects
 each frame as a whole and does not recover from repeated rejections.
 
-**What is judged:** The LED center is judged first. If it is rejected, nothing from
-that frame is used. The same happens if the LEDs are much further apart than
-`led_distance`, because one of them is then probably a reflection. Otherwise the
-heading is judged on its own, so swapped labels cost a frame its heading but not its
-position. The test allows at least for the heading error that `measurement_noise_pos`
-and the LED spacing imply, however small `measurement_noise_heading` is. A single LED
-is judged by its position. With `use_heading_measurement=False`, both positions are
-judged together.
+**What is judged:** If the LEDs are much further apart than `led_distance`, one of them
+is probably a reflection. The one that does not fit the estimate is then ignored, and
+the other one is used like a single visible LED. Otherwise the LED center is judged
+first. If it is rejected, nothing from that frame is used. If not, the heading is judged
+on its own, so swapped labels cost a frame its heading but not its position. The test
+allows at least for the heading error that `measurement_noise_pos` and the LED spacing
+imply, however small `measurement_noise_heading` is. A single LED is judged by its
+position. With `use_heading_measurement=False`, both positions are judged together, and
+the LED spacing is not checked.
 
 **What happens after a rejection:** The camera or the estimate may be the one that is
 wrong.
@@ -455,27 +456,34 @@ wrong.
   therefore ignored, and a long one is followed.
 - *Rejected heading:* From the second rejection in a row the heading becomes less
   certain. The EKF follows a reversed heading after about 1.5 s, the UKF after 0.5 s.
-- *LEDs too far apart:* The frame is skipped as if the LEDs were hidden.
+- *LEDs too far apart:* While one LED is ignored, zero-velocity updates pause. If the
+  estimate fits neither LED, the frame counts as rejected positions. If it fits both, the
+  frame is skipped as if the LEDs were hidden.
 
 These times are for the default threshold of 0.997. Stricter thresholds take longer: at
 0.95 the EKF needs about 3.5 s for a reversed heading.
 
-`camera_rejected` and `heading_rejected` on the filter result show the affected frames.
-Config runs save them in `filter_outputs.npz`.
+`camera_rejected`, `heading_rejected`, and `led_rejected` (one column per LED) on the
+filter result show the affected frames. Config runs save them in `filter_outputs.npz`.
 
 **Limits:**
 
+- A reflection of one LED that lasts for seconds can mislead the filter when the animal
+  passes it, or when the LEDs were hidden just before. The filter may then follow the
+  reflection, or skip every frame because the estimate fits both LEDs, until the
+  reflection ends. Mask long reflections.
 - Long or frequent reflections still get through, and so do reflections that move the
   LED center by only a few centimeters. The smoother then spreads an accepted one over
   the frames before it. Clean them up first (re-track, or mask the frames).
 - The check costs some accuracy in movements that the filter does not expect. If
   `camera_rejected` marks good frames, raise `process_noise_vel`.
 - With `use_heading_measurement=False`, the EKF cannot recover while its heading is
-  nearly reversed, and swapped labels cost the whole frame. Keep the heading
-  measurement on.
+  nearly reversed, and swapped labels or a reflection of one LED cost the whole frame.
+  Keep the heading measurement on.
 - With `enable_experimental_accel_translation`, `2d_full` and `2d_cam_3d_imu` take the
-  gravity of a tilted head for acceleration. While the LEDs are hidden or skipped, the estimate can drift by meters in seconds,
-  and the check then rejects good frames until the estimate has caught up.
+  gravity of a tilted head for acceleration. While the LEDs are hidden or skipped, the
+  estimate can drift by meters in seconds, and the check then rejects good frames until
+  the estimate has caught up.
 - The check is on by default, except in `vision_only` config runs. For
   SpikeGadgets/Trodes config runs, `outputs.run_safety_checks` may refuse a run that
   uses it: the estimate jumps when it returns to the camera, which can exceed

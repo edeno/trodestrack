@@ -95,8 +95,10 @@ class FilterCoreConfig:
 
     use_mahalanobis_gating : bool
         Reject camera frames, or only their heading, that a χ² test finds too far
-        from the estimate, and frames whose LEDs are too far apart. The 2D filters
-        believe a camera that keeps disagreeing after a while.
+        from the estimate. The 2D filters believe a camera that keeps disagreeing
+        after a while. With ``use_heading_measurement``, they also check whether the
+        LEDs are too far apart, and then ignore the LED that does not fit the
+        estimate, or the whole frame if both fit.
     mahalanobis_threshold_prob : float
         Probability mass for χ² threshold (e.g., 0.997 ≈ 3σ).
 
@@ -1875,23 +1877,28 @@ class FrameRejection(NamedTuple):
     ----------
     camera : jnp.ndarray
         The LED positions, and with them the heading, because they disagree with
-        the estimate. Boolean scalar, like the others.
+        the estimate. Boolean scalar, like ``heading`` and ``spacing``.
     heading : jnp.ndarray
         The heading alone, while the LED center was accepted.
     spacing : jnp.ndarray
-        The whole frame, because the LEDs are further apart than they can be.
-        That is the camera's fault and says nothing about the estimate.
+        The whole frame, because the LEDs are further apart than they can be and
+        the estimate fits both. That is the camera's fault and says nothing about
+        the estimate.
+    leds : jnp.ndarray
+        The LED that was ignored while the other one was used, because the two are
+        further apart than they can be. Boolean ``(2,)``, LED1 first.
     """
 
     camera: jnp.ndarray
     heading: jnp.ndarray
     spacing: jnp.ndarray
+    leds: jnp.ndarray
 
     @classmethod
     def none(cls) -> FrameRejection:
         """Return the rejection of a frame from which nothing was rejected."""
         no = jnp.asarray(False)
-        return cls(no, no, no)
+        return cls(no, no, no, jnp.zeros(2, dtype=bool))
 
 
 class RejectionRuns(NamedTuple):
@@ -2833,8 +2840,8 @@ def warn_if_led_distance_is_implausible(
 ) -> None:
     """Warn if the LEDs are typically not ``led_distance`` apart.
 
-    Such pairs show no heading, and the outlier check rejects those that are too
-    far apart.
+    Such pairs show no heading, and the outlier check ignores one LED or both of
+    those that are too far apart.
 
     Parameters
     ----------

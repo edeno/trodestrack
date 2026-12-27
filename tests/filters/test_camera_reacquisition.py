@@ -530,5 +530,7 @@ def test_only_frames_that_judge_the_estimate_change_the_runs() -> None:
     assert after(accepted, has_heading=False) == (0, 2)
     assert after(accepted, has_led=False, has_heading=False) == (3, 2)
     assert after(accepted._replace(spacing=yes), has_heading=False) == (3, 2)
+    one_led_used = accepted._replace(leds=jnp.array([True, False]))
+    assert after(one_led_used, has_heading=False) == (0, 2)
     assert after(accepted._replace(camera=yes)) == (4, 2)
     assert after(accepted._replace(heading=yes)) == (0, 3)
