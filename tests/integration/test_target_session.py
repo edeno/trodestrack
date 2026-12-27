@@ -240,7 +240,12 @@ def test_30min_session_accuracy():
     sim_data = simulate_rat_imu(config=config, seed=42)
 
     # Run EKF with production settings
-    filter_result, ground_truth = run_ekf_on_sim(sim_data, use_heading=True)
+    # Only the accelerometer can follow the simulator's instant bounces off walls
+    filter_result, ground_truth = run_ekf_on_sim(
+        sim_data,
+        use_heading=True,
+        ekf_config_override={"enable_experimental_accel_translation": True},
+    )
 
     # Extract estimates
     pos_est = filter_result.filtered_means[:, :2]

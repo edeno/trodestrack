@@ -86,7 +86,6 @@ class PreparedSession:
     led_distance: float | None
     diagnostics: dict[str, object]
     config: SessionConfig
-    gyro_z_for_led_identity: np.ndarray | None = None
     U_imu_for_calibration: np.ndarray | None = None
     events: EventChannel | None = None
     # Input-file time subtracted from ``t_imu`` and ``t_cam``, before the configured
@@ -335,7 +334,6 @@ def _load_prepared_arrays(config: SessionConfig) -> PreparedSession:
         led_distance=led_distance,
         diagnostics={"loader": {"format": "prepared_arrays"}},
         config=config,
-        gyro_z_for_led_identity=_gyro_z_for_led_identity(U_arr),
     )
 
 
@@ -422,7 +420,6 @@ def _load_spikegadgets_trodes(config: SessionConfig) -> PreparedSession:
         led_distance=led_distance,
         diagnostics=diagnostics,
         config=config,
-        gyro_z_for_led_identity=None if U_full is None else U_full[:, 2],
         U_imu_for_calibration=U_full,
         time_origin_s=t_start,
     )
@@ -433,9 +430,10 @@ def _apply_led_identity_correction(session: PreparedSession) -> PreparedSession:
     if config.led_identity.mode != "auto":
         return session
 
-    gyro_z = session.gyro_z_for_led_identity
-    if gyro_z is None and session.U_imu.ndim == 2 and session.U_imu.shape[1] >= 3:
-        gyro_z = session.U_imu[:, 0]
+    # The filter's own input holds zeros if the state mode does not use the IMU
+    U_imu = session.U_imu_for_calibration
+    if U_imu is None:
+        U_imu = session.U_imu
     corrected = resolve_led_identity(
         session.t_cam,
         session.Z_cam_led1,
@@ -444,7 +442,7 @@ def _apply_led_identity_correction(session: PreparedSession) -> PreparedSession:
         led_distance=session.led_distance,
         config=config.led_identity,
         t_imu=session.t_imu,
-        gyro_z=gyro_z,
+        gyro_z=_gyro_z_for_led_identity(U_imu),
     )
 
     # When the identity correction swaps LED1 and LED2, the per-LED
@@ -856,7 +854,7 @@ def _validate_calibration_for_fusion(
             "camera.time_offset_s align IMU and camera clocks, or fall "
             "back to filter.state_mode: vision_only."
         )
-    if not _uses_accel_translation(config):
+    if not config.filter.enable_experimental_accel_translation:
         return
 
     horizontal_gravity = float(np.linalg.norm(report.accel_gravity_body[:2]))
@@ -864,8 +862,7 @@ def _validate_calibration_for_fusion(
         raise ValueError(
             "stationary accelerometer gravity has a large horizontal component "
             f"({horizontal_gravity:.3f} m/s^2); accelerometer-driven translation "
-            "requires a calibrated headstage orientation. Use "
-            "state_mode: 2d_cam_6dof_imu_orientation with "
+            "requires a calibrated headstage orientation. Set "
             "enable_experimental_accel_translation: false, use "
             "state_mode: vision_only, or set imu.sensor_to_body_rotation to the "
             "value in imu_calibration_report.txt. If that value is already set, "
@@ -922,12 +919,20 @@ def _validate_mounting_for_fusion(
             f"  imu.gyro_scale_dps_per_lsb: {suggested:.3g}"
         )
 
+    assert imu.calibration_max_tilt_deg is not None  # filled in by SessionConfig
     if mounting.tilt_deg > imu.calibration_max_tilt_deg:
-        raise ValueError(
-            f"the IMU is mounted {mounting.tilt_deg:.0f} degrees away from "
-            f"upright.\n{_rotation_advice(mounting, config)}"
+        message = (
+            f"the IMU is mounted {mounting.tilt_deg:.0f} degrees away from upright "
+            f"(limit {imu.calibration_max_tilt_deg:g})."
         )
-    if not _uses_accel_translation(config):
+        if not get_layout(config.filter.state_mode).has_quaternion_orientation:
+            message += (
+                f" {config.filter.state_mode} uses one gyro axis, which then misses "
+                "part of each turn. Use state_mode: 2d_cam_6dof_imu_orientation, or "
+                "correct the mounting."
+            )
+        raise ValueError(f"{message}\n{_rotation_advice(mounting, config)}")
+    if not config.filter.enable_experimental_accel_translation:
         return
 
     min_correlation = imu.calibration_min_accel_axis_correlation_for_translation
@@ -936,8 +941,7 @@ def _validate_mounting_for_fusion(
             "camera and IMU accelerations are weakly related "
             f"(correlation={mounting.forward_correlation:.3f}, "
             f"min={min_correlation}), so the sensor's forward axis cannot be "
-            "checked. Set enable_experimental_accel_translation: false with "
-            "state_mode: 2d_cam_6dof_imu_orientation, or use "
+            "checked. Set enable_experimental_accel_translation: false, or use "
             "state_mode: vision_only."
         )
     max_offset = imu.calibration_max_forward_offset_deg_for_translation
@@ -972,11 +976,7 @@ def _rotation_advice(mounting: ImuMountingEstimate, config: SessionConfig) -> st
 
 
 def _uses_imu(state_mode: str) -> bool:
-    return state_mode in {
-        "2d_full",
-        "2d_cam_3d_imu",
-        "2d_cam_6dof_imu_orientation",
-    }
+    return get_layout(state_mode).has_biases
 
 
 def _uses_gyro(config: SessionConfig) -> bool:
@@ -992,15 +992,6 @@ def uses_imu_fusion(config: SessionConfig) -> bool:
     """Return whether a session config asks the filter to consume IMU data."""
 
     return _uses_imu(config.filter.state_mode)
-
-
-def _uses_accel_translation(config: SessionConfig) -> bool:
-    if config.filter.state_mode in {"2d_full", "2d_cam_3d_imu"}:
-        return True
-    return (
-        config.filter.state_mode == "2d_cam_6dof_imu_orientation"
-        and config.filter.enable_experimental_accel_translation is True
-    )
 
 
 def _axis_names() -> tuple[str, ...]:

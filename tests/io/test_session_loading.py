@@ -136,7 +136,6 @@ outputs:
     session = load_session(load_session_config(config_path))
 
     assert session.U_imu.shape == (3, 6)
-    np.testing.assert_allclose(session.gyro_z_for_led_identity, session.U_imu[:, 2])
 
 
 def test_prepared_arrays_session_loads_and_writes_diagnostics(tmp_path):
@@ -1107,7 +1106,9 @@ def test_translation_calibration_rejects_horizontal_gravity() -> None:
     """Tilted stationary gravity should block accel-driven translation."""
 
     report = _calibration_report(gravity_body=(1.5, 0.0, 9.6))
-    config = _calibration_config(state_mode="2d_cam_3d_imu")
+    config = _calibration_config(
+        state_mode="2d_cam_3d_imu", enable_experimental_accel_translation=True
+    )
 
     with pytest.raises(ValueError, match="horizontal component"):
         _validate_calibration_for_fusion(report, config)
@@ -1116,7 +1117,9 @@ def test_translation_calibration_rejects_horizontal_gravity() -> None:
 def test_translation_calibration_rejects_weak_accel_axis_alignment() -> None:
     """Weak camera/IMU acceleration matches should block translation fusion."""
 
-    config = _calibration_config(state_mode="2d_full")
+    config = _calibration_config(
+        state_mode="2d_full", enable_experimental_accel_translation=True
+    )
 
     with pytest.raises(ValueError, match="weakly related"):
         _validate_mounting_for_fusion(
@@ -1142,17 +1145,17 @@ def test_yaw_calibration_rejects_negative_correlation_with_field_guidance() -> N
     assert "filter.state_mode: vision_only" in message
 
 
-def test_orientation_without_accel_translation_skips_translation_calibration() -> None:
-    """Orientation fusion can pass when only translation-specific checks fail."""
+@pytest.mark.parametrize(
+    "state_mode", ["2d_full", "2d_cam_3d_imu", "2d_cam_6dof_imu_orientation"]
+)
+def test_translation_calibration_is_skipped_by_default(state_mode: str) -> None:
+    """Fusion can pass when only translation-specific checks fail."""
 
     report = _calibration_report(
         gravity_body=(1.5, 0.0, 9.6),
     )
     mounting = _mounting_estimate(forward_correlation=0.2)
-    config = _calibration_config(
-        state_mode="2d_cam_6dof_imu_orientation",
-        enable_experimental_accel_translation=False,
-    )
+    config = _calibration_config(state_mode=state_mode)
 
     _validate_mounting_for_fusion(mounting, config)
     _validate_calibration_for_fusion(report, config)

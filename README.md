@@ -173,7 +173,7 @@ sim = simulate_rat_imu(config, seed=42)  # seed is an arg of simulate_rat_imu
 ```python
 from trodestrack.models.ekf import extended_kalman_filter, EKFConfig
 
-# The simulators model a level 3-channel IMU, which "2d_full" is made for.
+# The simulators give 3 IMU channels, which "2d_full" takes.
 # For a real 6-axis IMU on the head, keep the default mode.
 cfg = EKFConfig(state_mode="2d_full")
 result = extended_kalman_filter(
@@ -257,7 +257,7 @@ plt.show()
 
 | Layout String | Dimensions | State Vector | Use Case |
 |--------------|-----------|--------------|----------|
-| `"2d_cam_3d_imu"` | 10D | `[x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]` | 2D camera with 3D accel, for a level sensor. Default for the UKF |
+| `"2d_cam_3d_imu"` | 10D | `[x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]` | 2D camera with a 3D accelerometer. Default for the UKF |
 | `"2d_full"` | 8D | `[x, y, vx, vy, θ, b_gz, b_ax, b_ay]` | Standard 2D sensor fusion (camera + 2-axis IMU) |
 | `"vision_only"` | 5D | `[x, y, vx, vy, θ]` | Camera-driven tracking, no IMU integration (the public APIs still require placeholder IMU timestamps/measurements; see `docs/user-guide/state-layouts.md`) |
 | `"2d_cam_6dof_imu_orientation"` | 14D | `[x, y, vx, vy, qw, qx, qy, qz, b_gx, b_gy, b_gz, b_ax, b_ay, b_az]` | **Default** (EKF): 2D camera + 6-axis IMU on the head, with quaternion orientation |

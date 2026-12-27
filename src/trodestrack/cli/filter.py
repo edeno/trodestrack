@@ -22,13 +22,13 @@ from trodestrack.cli.utils import (
     validate_finite_array,
     validate_monotonic_timestamps,
 )
+from trodestrack.config.schemas import SESSION_STATE_MODES
 from trodestrack.io import write_session_diagnostics
 from trodestrack.models.ekf import EKFConfig, extended_kalman_filter
 from trodestrack.models.filter_common import (
     UNMEASURED_TURN_NOISE,
     FilterCoreConfig,
 )
-from trodestrack.models.state_layout import STATE_MODES
 
 _FILTER_DEFAULTS = FilterCoreConfig()
 _LEGACY_REQUIRED_ARGS = (
@@ -93,10 +93,9 @@ For best accuracy when all data is available, use trodestrack smooth.
             "(2d_cam_6dof_imu_orientation) expects shape (N_imu, 6) for "
             "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z] in "
             "[rad/s, m/s²]. Other state modes: 2d_full / vision_only / "
-            "imu_only / 2d_cam_3d_imu = (N_imu, 3) for "
-            "[gyro_z, accel_x, accel_y]; 2d_cam_3d_imu with active "
-            "vertical velocity = (N_imu, 4) for "
-            "[gyro_z, accel_x, accel_y, accel_z]."
+            "2d_cam_3d_imu = (N_imu, 3) for "
+            "[gyro_z, accel_x, accel_y]; 2d_cam_3d_imu also takes "
+            "(N_imu, 4) for [gyro_z, accel_x, accel_y, accel_z]."
         ),
         metavar="FILE",
     )
@@ -216,16 +215,13 @@ For best accuracy when all data is available, use trodestrack smooth.
         "--state-mode",
         type=str,
         default=None,
-        choices=STATE_MODES,
+        choices=SESSION_STATE_MODES,
         help=(
             f"State vector layout (default: {_FILTER_DEFAULTS.state_mode}). "
             "The default requires a 6-channel IMU "
             "[gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z]. "
-            "Alternatives: 2d_full / vision_only / imu_only / "
-            "2d_cam_3d_imu use a 3-channel IMU [gyro_z, accel_x, accel_y]; "
-            "the 3D layouts (3d_euler / 3d_quat / 3d_cam_6dof_imu) "
-            "require the experimental `extended_kalman_filter_3d` "
-            "entry point and are not runnable through this CLI."
+            "Alternatives: 2d_full / vision_only / "
+            "2d_cam_3d_imu use a 3-channel IMU [gyro_z, accel_x, accel_y]."
         ),
     )
 

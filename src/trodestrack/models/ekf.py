@@ -6,7 +6,7 @@ heading by the quaternion q (see ``trodestrack.models.state_layout``):
 
     x_k = [x, y, vx, vy, q, b_gx, b_gy, b_gz, b_ax, b_ay, b_az]^T   (default, 14D)
 
-Two layouts for a level sensor are also registered, ``2d_cam_3d_imu`` and the
+Two layouts with a single heading angle are also registered, ``2d_cam_3d_imu`` and the
 legacy ``2d_full``:
 
     x_k = [x, y, vx, vy, vz, θ, b_gz, b_ax, b_ay, b_az]^T    (10D)
@@ -31,7 +31,7 @@ The filter fuses:
 
 Key features:
     - IMU pre-integration between camera frames
-    - Decay of accelerometer-driven velocity, which limits drift while LEDs are hidden
+    - Velocity damping in the layouts with a single heading angle
     - Dual-LED position and heading measurements
     - Experimental 3D camera + quaternion 6-DOF IMU filtering
     - Mahalanobis gating for outlier rejection
@@ -866,8 +866,8 @@ def extended_kalman_filter(
 
         - ``K = 3``: ``[ω_z, f_x, f_y]`` for ``vision_only``, ``2d_full``,
           and ``2d_cam_3d_imu`` (degenerate, vz idle).
-        - ``K = 4``: ``[ω_z, f_x, f_y, f_z]`` for ``2d_cam_3d_imu`` with
-          3D vertical velocity active.
+        - ``K = 4``: ``[ω_z, f_x, f_y, f_z]`` for ``2d_cam_3d_imu``;
+          ``vz`` moves only with ``enable_experimental_accel_translation``.
         - ``K = 6``: ``[ω_x, ω_y, ω_z, f_x, f_y, f_z]`` for the
           quaternion-orientation layouts ``2d_cam_6dof_imu_orientation``
           and the experimental ``3d_cam_6dof_imu``.

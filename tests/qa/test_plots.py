@@ -305,6 +305,18 @@ class TestPlotNISHistogram:
         plt.close(fig)
 
 
+@pytest.mark.parametrize("plot_histogram", [plot_nees_histogram, plot_nis_histogram])
+def test_histograms_leave_out_frames_without_a_value(plot_histogram) -> None:
+    """Frames without a measurement are NaN, and a failed solve gives inf."""
+    fig, ax = plot_histogram(np.array([1.0, np.nan, 2.0, np.inf, 6.0]), 4)
+
+    labels = ax.get_legend_handles_labels()[1]
+    assert "Mean = 3.00" in labels
+    assert any("(n=3)" in label for label in labels)
+    assert sum(bar.get_height() for bar in ax.patches) == 3
+    plt.close(fig)
+
+
 class TestPlotCovarianceEllipse:
     """Test 2D covariance ellipse plotting."""
 

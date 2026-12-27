@@ -18,10 +18,10 @@ TrodesTrack combines video tracking (Trodes LEDs and/or DeepLabCut keypoints) wi
 
 TrodesTrack achieves production-ready accuracy:
 
-| Metric | Target | Achieved |
+| Metric | Target | Achieved (in simulation unless stated) |
 |--------|--------|----------|
 | Position RMSE | < 2 cm | < 2 cm |
-| Velocity RMSE | < 10 cm/s | < 10 cm/s |
+| Velocity RMSE | < 10 cm/s | EKF in `2d_cam_3d_imu` mode on 17 recorded sessions, against a smoothed camera track and with outlier rejection off: about 4 cm/s filtered (9 while moving), 1 cm/s smoothed (2 while moving) |
 | Heading RMSE | < 7 deg | < 7 deg |
 | Throughput (offline) | ≥ 10× realtime | reference run on M-series Mac CPU ~38× realtime under block-until-ready timing (floor checked by `JAX_PLATFORMS=cpu pytest -m benchmark`, not on every PR; **scope: synthetic 2D `simulate_rat_imu` 30-min session with `state_mode="2d_full"` — does not cover the YAML real-data workflow or other layouts**) |
 | Latency (forward-only, amortized mean) | ≤ 33 ms / frame | reference run on M-series Mac CPU ~0.41 ms / frame under block-until-ready timing (floor checked by `JAX_PLATFORMS=cpu pytest -m benchmark`, not on every PR; same scope caveat as above) |

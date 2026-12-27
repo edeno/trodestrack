@@ -125,7 +125,11 @@ Indices:
 - bias_accel_idx: (6, 7)  - Accel-XY bias in m/s^2
 ```
 
-**Use when:** You have both camera and IMU data.
+**Use when:** You have a camera and a 3-channel IMU, `[ω_z, f_x, f_y]`. Read
+[Modes with one gyro axis](#modes-with-one-gyro-axis) first.
+
+`"imu_only"` is the same layout for runs without a camera. It needs
+`enable_experimental_accel_translation=True`, because nothing else moves the animal then.
 
 ### `"vision_only"` (5D)
 
@@ -187,15 +191,33 @@ Indices:
 - bias_accel_idx: (7, 8, 9)
 ```
 
-**Use when:** The accelerometer stays level. This mode moves the animal by the
-accelerometer but does not know the head's tilt, so it takes part of gravity for
-movement. In 17 recorded rat sessions the position was about 40 cm off after 1 s without
-LEDs, and about 1 cm without the accelerometer. For a sensor on the head, use
-`2d_cam_6dof_imu_orientation`.
+**Use when:** You run the UKF. With the EKF, use `2d_cam_6dof_imu_orientation` for a
+sensor on the head. Read [Modes with one gyro axis](#modes-with-one-gyro-axis) first.
 
-**Do not use `vz` to detect rearing.** The camera does not see height, so nothing
-corrects `vz`, and ordinary head tilt or a small accelerometer offset gives it errors
-larger than the speed of a rear.
+**Do not use `vz` to detect rearing.** It stays at zero without
+`enable_experimental_accel_translation`. With it, nothing corrects `vz`, because the
+camera does not see height, and ordinary head tilt or a small accelerometer offset gives
+it errors larger than the speed of a rear.
+
+### Modes with one gyro axis
+
+`"2d_full"` and `"2d_cam_3d_imu"` read only the gyro axis that points up, and do not know
+how the head is tilted. The UKF runs only these IMU modes.
+
+**The accelerometer does not move the animal** unless you set
+`enable_experimental_accel_translation=True`. Do that only for a sensor that stays level:
+the modes take part of gravity on a tilted head for movement. In 17 recorded rat sessions
+the position was then about 40 cm off after 1 s without LEDs, and about 1 cm without the
+accelerometer.
+
+**A tilted sensor misses part of every turn,** 13% at 30°. In simulation the heading was
+then off by about 20° while the LEDs were hidden. SpikeGadgets/Trodes sessions loaded from
+YAML are refused above 15° (`imu.calibration_max_tilt_deg`), with the
+`imu.sensor_to_body_rotation` to set.
+
+Nothing checks the tilt of arrays passed to the filters in Python, of prepared-array
+sessions, or with `imu.mode: 2d` or `imu.run_calibration: false`. For those, check the
+sensor's tilt yourself, or use `"2d_cam_6dof_imu_orientation"`, which measures it.
 
 ### `"3d_euler"` (15D)
 

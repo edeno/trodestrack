@@ -233,10 +233,10 @@ as `imu_gravity_body`.
 
 ### Velocity Damping
 
-Keeps accelerometer errors from adding up while the LEDs are hidden. It is not a
-model of friction: the accelerometer already measures the animal braking. Only modes
-that use the accelerometer for translation apply it (`2d_full`, `2d_cam_3d_imu`, and
-the 6-DOF modes with `enable_experimental_accel_translation`).
+Slows the estimated velocity, so that a wrong velocity does not carry the animal away
+while the LEDs are hidden. Large values also make the track lag while they are visible.
+It applies in `2d_full` and `2d_cam_3d_imu`, and in the 6-DOF modes only with
+`enable_experimental_accel_translation`.
 
 ```python
     # Damping coefficient λ (1/s)
@@ -247,11 +247,11 @@ the 6-DOF modes with `enable_experimental_accel_translation`).
 - `λ = 0.2` → velocity decays to ~82% in 1 second without acceleration (current default)
 - `λ = 0.5` → velocity decays to 60% in 1 second
 - `λ = 1.0` → velocity decays to 37% in 1 second
-- `λ = 0.0` → no decay; the accelerometer alone decides
+- `λ = 0.0` → no decay; without the accelerometer, the animal keeps its velocity
 
 **When to adjust:**
 - **Increase λ** if the position runs away while the LEDs are hidden
-- **Decrease λ** if the accelerometer is well calibrated and the head stays level: in
+- **Decrease λ** if the accelerometer moves the animal and the head stays level: in
   simulation, 0 then cut the error at the end of 1 s gaps from 79 to 47 mm, but with
   4° of head tilt it made no real difference
 
@@ -480,9 +480,10 @@ filter result show the affected frames. Config runs save them in `filter_outputs
 - With `use_heading_measurement=False`, the EKF cannot recover while its heading is
   nearly reversed, and swapped labels or a reflection of one LED cost the whole frame.
   Keep the heading measurement on.
-- `2d_full` and `2d_cam_3d_imu` take the gravity of a tilted head for acceleration.
-  While the LEDs are hidden or skipped, the estimate can drift by meters in seconds,
-  and the check then rejects good frames until the estimate has caught up.
+- With `enable_experimental_accel_translation`, `2d_full` and `2d_cam_3d_imu` take the
+  gravity of a tilted head for acceleration. While the LEDs are hidden or skipped, the
+  estimate can drift by meters in seconds, and the check then rejects good frames until
+  the estimate has caught up.
 - The check is on by default, except in `vision_only` config runs. For
   SpikeGadgets/Trodes config runs, `outputs.run_safety_checks` may refuse a run that
   uses it: the estimate jumps when it returns to the camera, which can exceed
@@ -616,7 +617,7 @@ cfg = EKFConfig(
     imu_gravity_body=(0.0, 0.0, 9.81),     # World-frame gravity vector (m/s²)
 
     # --- Dynamics ---
-    damping_coeff=0.2,                     # Decay of accelerometer-driven velocity (1/s)
+    damping_coeff=0.2,                     # Velocity decay (1/s); no effect in this mode
     led_distance=0.04,                     # LED spacing (m); set to None to auto-detect
 
     # --- Mahalanobis Gating ---
@@ -637,9 +638,10 @@ cfg = EKFConfig(
     reduce_imu_noise_during_blackout=True, # Tighten IMU noise during dropout
     blackout_imu_noise_scale=0.3,          # IMU-noise scale during dropout
 
-    # --- 6-DOF Orientation (used only by quaternion layouts) ---
-    # No effect on 2d_full and 2d_cam_3d_imu, which always use the accelerometer
+    # --- Move the animal by the accelerometer; leave off for a sensor on the head ---
     enable_experimental_accel_translation=False,
+
+    # --- 6-DOF Orientation (used only by quaternion layouts) ---
     use_gravity_orientation_update=True,           # Gated gravity-direction update
     gravity_orientation_measurement_noise=0.05**2,
     gravity_accel_magnitude_tolerance_m_s2=0.5,

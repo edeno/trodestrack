@@ -10,10 +10,9 @@ The key difference from the standard 2D setup:
 - Accel bias: 3D (b_ax, b_ay, b_az) instead of 2D (b_ax, b_ay)
 - Velocity: 3D (vx, vy, vz) instead of 2D (vx, vy)
 
-This enables:
-- Gravity compensation using all 3 accel axes
-- Detection of vertical motion (rearing, jumping) via vz
-- Better bias estimation with 3D accel data
+The accelerometer does not move the animal unless
+``enable_experimental_accel_translation`` is on. Without it, vz and the accel biases stay
+at zero.
 
 Usage:
     cd data/

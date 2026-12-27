@@ -444,8 +444,6 @@ def test_a_still_animal_stays_put_when_everything_is_lost(
 ) -> None:
     """Neither the learned sensor biases nor a tilted head may start a movement."""
     layout = get_layout(state_mode)
-    if pitch_deg and not layout.has_quaternion_orientation:
-        pytest.skip("this mode assumes a level sensor")
     t_cam = np.arange(0.0, 12.0, 1.0 / 30.0)
     t_imu = np.arange(0.004, 10.0, 1.0 / 104.0)
     pitch = np.deg2rad(pitch_deg)

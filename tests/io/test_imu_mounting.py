@@ -320,6 +320,12 @@ def _calibration_error(config: SessionConfig) -> str | None:
     return None if error is None else str(error)
 
 
+def _suggested_rotation(text: str) -> list[list[float]]:
+    _, setting, value = text.partition("imu.sensor_to_body_rotation: ")
+    assert setting, text
+    return yaml.safe_load(value.splitlines()[0])
+
+
 def test_rotation_is_applied_to_both_sensors(tmp_path: Path) -> None:
     recording = _recording(duration_s=60.0)
     sensor_to_body = MOUNTINGS["on_its_side"]
@@ -459,6 +465,36 @@ def test_wrong_headstage_gyro_scale_is_refused_with_the_right_value(
     assert suggested == pytest.approx(0.0153, rel=0.05)
 
 
+@pytest.mark.parametrize("mode", ["2d", "3d"])
+def test_gyro_undoes_label_swaps_after_hidden_leds(tmp_path: Path, mode: str) -> None:
+    """The animal turns while the LEDs are hidden, so only the gyro shows a swap."""
+    recording = _recording(duration_s=60.0)
+    visible = recording.t_cam % 5.0 >= 0.5
+    swapped = (recording.t_cam // 5.0) % 2 == 1
+    led1 = np.where(swapped[:, None], recording.led2, recording.led1)
+    led2 = np.where(swapped[:, None], recording.led1, recording.led2)
+    sensor_to_body = MOUNTINGS["on_its_side"]
+    config = _write_session(
+        tmp_path,
+        recording._replace(led1=led1, led2=led2),
+        sensor_to_body,
+        led_visible=visible,
+        imu={
+            "mode": mode,
+            "run_calibration": False,
+            "sensor_to_body_rotation": sensor_to_body.tolist(),
+        },
+        led_identity={"mode": "auto", "gyro_weight": 5.0},
+        state_mode="2d_full",
+    )
+
+    session = load_session(config)
+
+    np.testing.assert_allclose(
+        np.asarray(session.Z_cam_led1)[visible], recording.led1[visible], atol=1e-6
+    )
+
+
 @pytest.mark.parametrize("headstage_scale", [0.070, 0.0153])
 @pytest.mark.parametrize(
     "imu",
@@ -566,9 +602,7 @@ def test_headstage_on_its_side_is_refused_until_the_suggested_rotation_is_set(
     error = _calibration_error(_write_session(tmp_path, recording, sensor_to_body))
 
     assert error is not None
-    _, setting, value = error.partition("imu.sensor_to_body_rotation: ")
-    assert setting, error
-    suggested = yaml.safe_load(value.splitlines()[0])
+    suggested = _suggested_rotation(error)
     assert _angle_between_deg(np.asarray(suggested), sensor_to_body) < 4.0
     corrected = _write_session(
         tmp_path,
@@ -577,6 +611,30 @@ def test_headstage_on_its_side_is_refused_until_the_suggested_rotation_is_set(
         imu={"sensor_to_body_rotation": suggested},
     )
     assert _calibration_error(corrected) is None
+
+
+@pytest.mark.parametrize("state_mode", ["2d_full", "2d_cam_3d_imu"])
+def test_modes_with_one_gyro_axis_refuse_a_tilted_sensor(
+    tmp_path: Path, state_mode: str
+) -> None:
+    """A single gyro axis misses part of each turn if the sensor is tilted."""
+    recording = _recording()
+
+    def error(tilt_deg: float, mode: str = state_mode, **imu: object) -> str | None:
+        config = _write_session(
+            tmp_path, recording, _rotation("x", tilt_deg), imu=imu, state_mode=mode
+        )
+        return _calibration_error(config)
+
+    refusal = error(20.0)
+    assert refusal is not None
+    assert "2d_cam_6dof_imu_orientation" in refusal
+
+    corrected = error(20.0, sensor_to_body_rotation=_suggested_rotation(refusal))
+    assert corrected is None
+    assert error(20.0, calibration_max_tilt_deg=30.0) is None
+    assert error(20.0, mode="2d_cam_6dof_imu_orientation") is None
+    assert error(10.0) is None
 
 
 def test_report_gives_the_rotation_even_when_the_run_is_accepted(
@@ -590,9 +648,7 @@ def test_report_gives_the_rotation_even_when_the_run_is_accepted(
     write_session_diagnostics(session, tmp_path / "run")
 
     report = (tmp_path / "run" / "imu_calibration_report.txt").read_text()
-    _, setting, value = report.partition("imu.sensor_to_body_rotation: ")
-    assert setting, report
-    suggested = np.asarray(yaml.safe_load(value.splitlines()[0]))
+    suggested = np.asarray(_suggested_rotation(report))
     assert _angle_between_deg(suggested, sideways) < 4.0
 
 

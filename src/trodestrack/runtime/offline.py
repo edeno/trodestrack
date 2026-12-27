@@ -394,7 +394,8 @@ def rts_smoother(
           (``"2d_full"``, ``"vision_only"``, and
           ``"2d_cam_3d_imu"`` as a degenerate path that leaves ``vz`` idle);
         - (N_imu, 4) ``[ω_z, f_x, f_y, f_z]`` for the
-          ``"2d_cam_3d_imu"`` layout when 3D-velocity dynamics are desired;
+          ``"2d_cam_3d_imu"`` layout; ``vz`` moves only with
+          ``enable_experimental_accel_translation``;
         - (N_imu, 6) ``[ω_x, ω_y, ω_z, f_x, f_y, f_z]`` for
           quaternion-orientation layouts (the default
           ``"2d_cam_6dof_imu_orientation"``, and ``"3d_cam_6dof_imu"``).
@@ -588,6 +589,9 @@ def _sigma_point_smoother_impl(
             ukf_config.damping_coeff,
             layout,
             gravity_body=ukf_config.imu_gravity_body,
+            enable_experimental_accel_translation=(
+                ukf_config.enable_experimental_accel_translation
+            ),
             has_imu=has_imu,
         )
 
